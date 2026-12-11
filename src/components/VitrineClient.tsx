@@ -69,6 +69,9 @@ export default function VitrineClient({
   const [datePickerNodeId, setDatePickerNodeId] = useState<string | null>(null);
   const [selectedDateInput, setSelectedDateInput] = useState<string>('');
 
+  // Téléchargement en lot d'un sous-dossier terminal
+  const [downloadingFolderId, setDownloadingFolderId] = useState<string | null>(null);
+
   // Navigation hiérarchique
   const [breadcrumbs, setBreadcrumbs] = useState<BreadcrumbItem[]>([
     { id: 'root', label: 'Accueil' },
@@ -93,7 +96,7 @@ export default function VitrineClient({
     return y && m && d ? `${d}/${m}/${y}` : isoDate;
   };
 
- // Compte combien d'éléments checkés se trouvent dans un dossier (lui-même ou n'importe quel sous-niveau)
+  // Compte combien d'éléments checkés se trouvent dans un dossier (lui-même ou n'importe quel sous-niveau)
   const getCheckedCountForFolder = (folderId: string): number => {
     const allChecked = Object.values(userData.checked);
     if (folderId === 'favorites') {
@@ -191,7 +194,6 @@ export default function VitrineClient({
     const previousData = userData;
     const chosenDate = selectedDateInput || getTodayISO();
 
-    // Construit la liste complète des IDs ancêtres : fil d'Ariane + modèle ouvert + dossiers intermédiaires + lui-même
     const ancestorIds = Array.from(
       new Set([
         ...breadcrumbs.map((b) => b.id).filter((id) => id !== 'root' && id !== 'favorites'),
@@ -264,6 +266,31 @@ export default function VitrineClient({
       }
     } catch {
       setUserData(previousData);
+    }
+  };
+
+  // Télécharge séquentiellement tous les fichiers d'un sous-dossier terminal
+  const handleDownloadFolderFiles = async (
+    e: React.MouseEvent,
+    node: FolderNode
+  ) => {
+    e.stopPropagation();
+    if (downloadingFolderId || node.files.length === 0) return;
+
+    setDownloadingFolderId(node.id);
+    try {
+      for (const file of node.files) {
+        const link = document.createElement('a');
+        link.href = `/api/file/${file.id}?download=1`;
+        link.download = file.name;
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+
+        await new Promise((resolve) => setTimeout(resolve, 350));
+      }
+    } finally {
+      setDownloadingFolderId(null);
     }
   };
 
@@ -465,6 +492,7 @@ export default function VitrineClient({
     const checkedInfo = userData.checked[node.id];
     const subCheckedCount = getCheckedCountForFolder(node.id);
     const isPickingDate = datePickerNodeId === node.id;
+    const isLeafFolder = nodeSubFolders.length === 0 && node.files.length > 0;
 
     return (
       <div
@@ -508,7 +536,6 @@ export default function VitrineClient({
               {node.name}
             </span>
 
-            {/* Compteur vert si ce sous-dossier contient des éléments checkés */}
             {!checkedInfo && subCheckedCount > 0 && (
               <span
                 title={`${subCheckedCount} élément(s) réalisé(s) dans ce dossier`}
@@ -548,6 +575,24 @@ export default function VitrineClient({
                   />
                 ))}
               </div>
+            )}
+
+            {/* Bouton Tout télécharger (uniquement sur les sous-dossiers de dernier niveau) */}
+            {isLeafFolder && (
+              <button
+                type="button"
+                disabled={downloadingFolderId === node.id}
+                onClick={(e) => handleDownloadFolderFiles(e, node)}
+                title={`Télécharger les ${node.files.length} fichiers de ce dossier`}
+                className="flex items-center gap-1 px-2 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500 hover:text-zinc-950 text-emerald-300 border border-emerald-500/30 text-[11px] font-medium transition disabled:opacity-50"
+              >
+                {downloadingFolderId === node.id ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Download className="w-3.5 h-3.5" />
+                )}
+                <span className="hidden sm:inline">Tout ({node.files.length})</span>
+              </button>
             )}
 
             {/* Bouton Étoile Favori */}

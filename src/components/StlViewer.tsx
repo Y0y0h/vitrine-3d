@@ -4,14 +4,106 @@ import { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { STLLoader } from 'three/examples/jsm/loaders/STLLoader.js';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
-import { Loader2, RotateCcw } from 'lucide-react';
+import { Loader2, Maximize2, RotateCcw } from 'lucide-react';
+
+// Dimensions exactes du plateau d'impression (en mm)
+const BED_LENGTH_MM = 365; // Axe X (gauche -> droite)
+const BED_WIDTH_MM = 295;  // Axe Z (fond -> avant)
+const GRID_STEP_MM = 10;   // Un carreau = 10 mm (1 cm)
+
+interface ModelDimensions {
+  x: number;
+  y: number;
+  z: number;
+}
+
+// Crée la texture du plateau d'impression gradué avec la mention "Front"
+function createBuildPlateTexture(): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 1460; // Ratio exact 365 * 4
+  canvas.height = 1180; // Ratio exact 295 * 4
+  const ctx = canvas.getContext('2d')!;
+
+  // Fond anthracite type plaque PEI texturée
+  ctx.fillStyle = '#232529';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  const pxPerMmX = canvas.width / BED_LENGTH_MM;
+  const pxPerMmZ = canvas.height / BED_WIDTH_MM;
+
+  // Quadrillage fin tous les 10 mm (1 cm)
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.08)';
+  ctx.lineWidth = 1.5;
+
+  for (let x = 0; x <= BED_LENGTH_MM; x += GRID_STEP_MM) {
+    const px = x * pxPerMmX;
+    ctx.beginPath();
+    ctx.moveTo(px, 0);
+    ctx.lineTo(px, canvas.height);
+    ctx.stroke();
+  }
+
+  for (let z = 0; z <= BED_WIDTH_MM; z += GRID_STEP_MM) {
+    const pz = z * pxPerMmZ;
+    ctx.beginPath();
+    ctx.moveTo(0, pz);
+    ctx.lineTo(canvas.width, pz);
+    ctx.stroke();
+  }
+
+  // Quadrillage principal tous les 50 mm (5 cm)
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.22)';
+  ctx.lineWidth = 2.5;
+
+  for (let x = 0; x <= BED_LENGTH_MM; x += 50) {
+    const px = x * pxPerMmX;
+    ctx.beginPath();
+    ctx.moveTo(px, 0);
+    ctx.lineTo(px, canvas.height);
+    ctx.stroke();
+  }
+
+  for (let z = 0; z <= BED_WIDTH_MM; z += 50) {
+    const pz = z * pxPerMmZ;
+    ctx.beginPath();
+    ctx.moveTo(0, pz);
+    ctx.lineTo(canvas.width, pz);
+    ctx.stroke();
+  }
+
+  // Bordure extérieure blanche/grise
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.45)';
+  ctx.lineWidth = 6;
+  ctx.strokeRect(3, 3, canvas.width - 6, canvas.height - 6);
+
+  // Indications de dimensions et "FRONT" en bas du plateau
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.45)';
+  ctx.font = 'bold 28px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText(`FRONT  —  ${BED_LENGTH_MM} × ${BED_WIDTH_MM} mm`, canvas.width / 2, canvas.height - 24);
+
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.anisotropy = 8;
+  texture.colorSpace = THREE.SRGBColorSpace;
+  return texture;
+}
 
 export default function StlViewer({ fileId }: { fileId: string }) {
   const containerRef = useRef<HTMLDivElement>(null);
+  const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
+  const controlsRef = useRef<OrbitControls | null>(null);
+
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const controlsRef = useRef<OrbitControls | null>(null);
-  const cameraRef = useRef<THREE.PerspectiveCamera | null>(null);
+  const [dimensions, setDimensions] = useState<ModelDimensions | null>(null);
+
+  const resetCamera = () => {
+    if (!cameraRef.current || !controlsRef.current) return;
+    // Vue isométrique par défaut embrassant tout le plateau 365x295mm
+    cameraRef.current.position.set(0, 260, 340);
+    controlsRef.current.target.set(0, 20, 0);
+    controlsRef.current.update();
+  };
 
   useEffect(() => {
     const container = containerRef.current;
@@ -19,151 +111,230 @@ export default function StlViewer({ fileId }: { fileId: string }) {
 
     setLoading(true);
     setError(null);
+    setDimensions(null);
 
     const width = container.clientWidth || 600;
     const height = container.clientHeight || 400;
 
-    // Scène et caméra
+    // 1. Scène
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color(0x18181b);
+    scene.background = new THREE.Color('#121316');
 
-    const camera = new THREE.PerspectiveCamera(45, width / height, 0.1, 2000);
+    // 2. Caméra configurée en millimètres (near = 1mm, far = 5000mm)
+    const camera = new THREE.PerspectiveCamera(45, width / height, 1, 5000);
+    camera.position.set(0, 260, 340);
     cameraRef.current = camera;
 
+    // 3. Renderer
     const renderer = new THREE.WebGLRenderer({ antialias: true });
     renderer.setSize(width, height);
-    renderer.setPixelRatio(window.devicePixelRatio);
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     container.innerHTML = '';
     container.appendChild(renderer.domElement);
 
-    // Contrôles souris
+    // 4. Contrôles souris
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
+    controls.dampingFactor = 0.06;
+    controls.target.set(0, 20, 0);
+    controls.maxPolarAngle = Math.PI / 2 - 0.02; // Empêche de passer sous le plateau
     controlsRef.current = controls;
 
-    // Éclairage studio
-    const ambientLight = new THREE.AmbientLight(0xffffff, 0.6);
+    // 5. Éclairage studio
+    const ambientLight = new THREE.AmbientLight(0xffffff, 0.75);
     scene.add(ambientLight);
 
-    const dirLight1 = new THREE.DirectionalLight(0xffffff, 1.2);
-    dirLight1.position.set(1, 2, 1.5);
+    const dirLight1 = new THREE.DirectionalLight(0xffffff, 1.1);
+    dirLight1.position.set(220, 420, 260);
+    dirLight1.castShadow = true;
     scene.add(dirLight1);
 
-    const dirLight2 = new THREE.DirectionalLight(0x93c5fd, 0.6);
-    dirLight2.position.set(-1.5, -1, -1);
+    const dirLight2 = new THREE.DirectionalLight(0x93c5fd, 0.45);
+    dirLight2.position.set(-250, 200, -220);
     scene.add(dirLight2);
 
-    // Grille au sol
-    const grid = new THREE.GridHelper(100, 20, 0x3f3f46, 0x27272a);
-    scene.add(grid);
+    // 6. Construction du plateau d'impression fixe (365 mm x 295 mm)
+    const bedGroup = new THREE.Group();
 
-    // Chargement du fichier STL via notre API sécurisée
+    const plateTexture = createBuildPlateTexture();
+    const plateGeo = new THREE.BoxGeometry(BED_LENGTH_MM, 3, BED_WIDTH_MM);
+    const darkEdgeMat = new THREE.MeshStandardMaterial({
+      color: 0x18191c,
+      roughness: 0.8,
+    });
+    const topFaceMat = new THREE.MeshStandardMaterial({
+      map: plateTexture,
+      roughness: 0.65,
+      metalness: 0.1,
+    });
+
+    // Face du dessus (index 2) avec la texture graduée, tranches sombres
+    const plateMesh = new THREE.Mesh(plateGeo, [
+      darkEdgeMat,
+      darkEdgeMat,
+      topFaceMat,
+      darkEdgeMat,
+      darkEdgeMat,
+      darkEdgeMat,
+    ]);
+    plateMesh.position.y = -1.5; // Surface supérieure exactement à Y = 0
+    plateMesh.receiveShadow = true;
+    bedGroup.add(plateMesh);
+
+    // Languette "Front" avant comme sur Bambu Studio / OrcaSlicer
+    const tabGeo = new THREE.BoxGeometry(96, 3, 18);
+    const tabMesh = new THREE.Mesh(tabGeo, darkEdgeMat);
+    tabMesh.position.set(0, -1.5, BED_WIDTH_MM / 2 + 9);
+    bedGroup.add(tabMesh);
+
+    scene.add(bedGroup);
+
+    // 7. Chargement du fichier STL à l'échelle réelle (1 unité = 1 mm)
+    let isCancelled = false;
     const loader = new STLLoader();
+
     loader.load(
       `/api/file/${fileId}`,
       (geometry) => {
-        geometry.computeVertexNormals();
-        geometry.center();
+        if (isCancelled) return;
 
-        // Mise à l'échelle automatique pour tenir dans la vue
+        geometry.computeVertexNormals();
         geometry.computeBoundingBox();
+
         const box = geometry.boundingBox!;
-        const maxDim = Math.max(
-          box.max.x - box.min.x,
-          box.max.y - box.min.y,
-          box.max.z - box.min.z
-        );
-        const scale = 50 / (maxDim || 1);
+        const size = new THREE.Vector3();
+        const center = new THREE.Vector3();
+        box.getSize(size);
+        box.getCenter(center);
+
+        // Centrer horizontalement (X, Z) au milieu du plateau et poser la base à Y = 0
+        geometry.translate(-center.x, -box.min.y, -center.z);
+
+        // Sauvegarder les dimensions réelles en mm (Longueur X, Largeur Z, Hauteur Y)
+        setDimensions({
+          x: Math.round(size.x * 10) / 10,
+          z: Math.round(size.z * 10) / 10,
+          y: Math.round(size.y * 10) / 10,
+        });
+
+        // Alerte visuelle si la pièce dépasse du plateau 365x295mm
+        const exceedsBed = size.x > BED_LENGTH_MM || size.z > BED_WIDTH_MM;
 
         const material = new THREE.MeshStandardMaterial({
-          color: 0x38bdf8,
-          roughness: 0.35,
-          metalness: 0.15,
+          color: exceedsBed ? 0xf87171 : 0xb8bec8, // Gris filament par défaut, rouge clair si dépasse
+          roughness: 0.42,
+          metalness: 0.12,
         });
 
         const mesh = new THREE.Mesh(geometry, material);
-        mesh.scale.set(scale, scale, scale);
-        // Orienter correctement (Z-up STL vers Y-up Three.js)
-        mesh.rotation.x = -Math.PI / 2;
-
-        // Poser le modèle sur la grille
-        const scaledHeight = (box.max.z - box.min.z) * scale;
-        mesh.position.y = scaledHeight / 2;
-
+        mesh.castShadow = true;
+        mesh.receiveShadow = true;
         scene.add(mesh);
 
-        camera.position.set(65, 50, 65);
-        controls.target.set(0, scaledHeight / 2, 0);
+        // Ajuster la cible caméra sur le centre vertical du modèle
+        controls.target.set(0, Math.min(size.y / 2, 120), 0);
         controls.update();
 
         setLoading(false);
       },
       undefined,
-      () => {
-        setError('Impossible de charger le modèle 3D.');
+      (err) => {
+        if (isCancelled) return;
+        console.error('Erreur chargement STL:', err);
+        setError('Impossible de charger ce fichier 3D.');
         setLoading(false);
       }
     );
 
-    let animId: number;
+    // 8. Boucle d'animation
+    let animationFrameId: number;
     const animate = () => {
-      animId = requestAnimationFrame(animate);
+      animationFrameId = requestAnimationFrame(animate);
       controls.update();
       renderer.render(scene, camera);
     };
     animate();
 
+    // 9. Redimensionnement responsive
     const handleResize = () => {
       if (!container) return;
-      const w = container.clientWidth;
-      const h = container.clientHeight;
-      camera.aspect = w / h;
-      camera.updateProjectionMatrix();
-      renderer.setSize(w, h);
+      const newW = container.clientWidth;
+      const newH = container.clientHeight;
+      if (newW > 0 && newH > 0) {
+        camera.aspect = newW / newH;
+        camera.updateProjectionMatrix();
+        renderer.setSize(newW, newH);
+      }
     };
     window.addEventListener('resize', handleResize);
 
     return () => {
-      cancelAnimationFrame(animId);
+      isCancelled = true;
       window.removeEventListener('resize', handleResize);
+      cancelAnimationFrame(animationFrameId);
+      controls.dispose();
+      plateTexture.dispose();
       renderer.dispose();
     };
   }, [fileId]);
 
-  const resetCamera = () => {
-    if (cameraRef.current && controlsRef.current) {
-      cameraRef.current.position.set(65, 50, 65);
-      controlsRef.current.target.set(0, 15, 0);
-      controlsRef.current.update();
-    }
-  };
+  const exceedsBed =
+    dimensions !== null &&
+    (dimensions.x > BED_LENGTH_MM || dimensions.z > BED_WIDTH_MM);
 
   return (
-    <div className="relative w-full h-[420px] rounded-xl overflow-hidden border border-zinc-700 bg-zinc-900">
+    <div className="relative w-full h-full min-h-[280px] sm:min-h-[380px] bg-zinc-950 rounded-xl overflow-hidden border border-zinc-800">
       <div ref={containerRef} className="w-full h-full" />
 
+      {/* Badge dimensions réelles en mm + info plateau */}
+      {dimensions && !loading && (
+        <div className="absolute top-3 left-3 flex flex-wrap items-center gap-2 pointer-events-none">
+          <div
+            className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium backdrop-blur border ${
+              exceedsBed
+                ? 'bg-red-950/85 border-red-500/50 text-red-200'
+                : 'bg-zinc-900/85 border-zinc-700/80 text-zinc-200'
+            }`}
+          >
+            <Maximize2 className="w-3.5 h-3.5 text-sky-400" />
+            <span>
+              Modèle : <strong>{dimensions.x}</strong> × <strong>{dimensions.z}</strong> ×{' '}
+              <strong>{dimensions.y} mm</strong>
+            </span>
+          </div>
+
+          <div className="px-2.5 py-1 rounded-lg text-[11px] bg-zinc-900/80 border border-zinc-800 text-zinc-400 backdrop-blur">
+            Plateau : {BED_LENGTH_MM} × {BED_WIDTH_MM} mm (1 carreau = 10 mm)
+          </div>
+        </div>
+      )}
+
+      {/* Bouton recentrer la vue */}
+      {!loading && !error && (
+        <button
+          type="button"
+          onClick={resetCamera}
+          title="Recentrer la caméra sur le plateau"
+          className="absolute bottom-3 right-3 flex items-center gap-1.5 px-2.5 py-1.5 bg-zinc-900/90 hover:bg-zinc-800 text-zinc-200 border border-zinc-700 rounded-lg text-xs transition"
+        >
+          <RotateCcw className="w-3.5 h-3.5" />
+          Vue plateau
+        </button>
+      )}
+
       {loading && (
-        <div className="absolute inset-0 flex flex-col items-center justify-center bg-zinc-900/80 text-zinc-200 gap-2">
-          <Loader2 className="w-8 h-8 animate-spin text-sky-400" />
-          <span className="text-sm">Chargement du modèle 3D...</span>
+        <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-zinc-950/80 text-zinc-300 text-xs">
+          <Loader2 className="w-6 h-6 animate-spin text-sky-400" />
+          <span>Chargement du modèle 3D à l&apos;échelle...</span>
         </div>
       )}
 
       {error && (
-        <div className="absolute inset-0 flex items-center justify-center bg-zinc-900/90 text-red-400 text-sm">
+        <div className="absolute inset-0 flex items-center justify-center bg-zinc-950/90 text-red-400 text-xs p-4 text-center">
           {error}
         </div>
-      )}
-
-      {!loading && !error && (
-        <button
-          onClick={resetCamera}
-          title="Recentrer la vue"
-          className="absolute bottom-3 right-3 flex items-center gap-1.5 bg-zinc-800/90 hover:bg-zinc-700 text-zinc-200 text-xs px-3 py-1.5 rounded-lg border border-zinc-600 transition"
-        >
-          <RotateCcw className="w-3.5 h-3.5" />
-          Recentrer
-        </button>
       )}
     </div>
   );
