@@ -926,13 +926,13 @@ export default function VitrineClient({
                         : 'bg-zinc-900 border-zinc-800 hover:border-sky-500/60'
                     }`}
                   >
-                    <div className="aspect-video bg-zinc-800 relative overflow-hidden flex items-center justify-center">
+                    <div className="aspect-[4/3] bg-zinc-950 relative overflow-hidden flex items-center justify-center p-1.5">
                       {entry.coverImageId ? (
                         <img
                           src={`/api/file/${entry.coverImageId}`}
                           alt={entry.displayName}
                           loading="lazy"
-                          className="w-full h-full object-cover group-hover:scale-105 transition duration-300"
+                          className="w-full h-full object-contain group-hover:scale-105 transition duration-300"
                         />
                       ) : isFavFolder ? (
                         <Star className="w-12 h-12 text-amber-400 fill-amber-400/30" />
