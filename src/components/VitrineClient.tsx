@@ -29,6 +29,7 @@ import {
   CheckCircle2,
   Circle,
   Calendar,
+  FileText,
 } from 'lucide-react';
 
 function findFirstStl(nodes: FolderNode[]): DriveItem | undefined {
@@ -701,45 +702,62 @@ export default function VitrineClient({
 
             {node.files.length > 0 && (
               <div className="grid grid-cols-1 gap-2">
-                {node.files.map((file) => (
-                  <div
-                    key={file.id}
-                    className={`flex items-center justify-between p-2.5 rounded-xl border text-sm transition ${
-                      selectedStlId === file.id && activeTab === '3d'
-                        ? 'bg-sky-500/10 border-sky-500/50'
-                        : 'bg-zinc-900 border-zinc-800'
-                    }`}
-                  >
-                    <div className="min-w-0 pr-2">
-                      <p className="truncate font-medium text-zinc-200 text-xs">
-                        {file.name}
-                      </p>
-                      <p className="text-[11px] text-zinc-500">
-                        {formatSize(file.size)}
-                      </p>
-                    </div>
+                {node.files.map((file) => {
+                  const isPdfFile =
+                    file.isPdf || file.name.toLowerCase().endsWith('.pdf');
 
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      {file.isStl && (
-                        <button
-                          onClick={() => previewStl(file.id)}
-                          title="Afficher en 3D"
-                          className="flex items-center gap-1 px-2.5 py-1.5 bg-zinc-800 hover:bg-sky-500 hover:text-zinc-950 text-zinc-200 rounded-lg text-xs font-medium transition"
+                  return (
+                    <div
+                      key={file.id}
+                      className={`flex items-center justify-between p-2.5 rounded-xl border text-sm transition ${
+                        selectedStlId === file.id && activeTab === '3d'
+                          ? 'bg-sky-500/10 border-sky-500/50'
+                          : 'bg-zinc-900 border-zinc-800'
+                      }`}
+                    >
+                      <div className="min-w-0 pr-2">
+                        <p className="truncate font-medium text-zinc-200 text-xs">
+                          {file.name}
+                        </p>
+                        <p className="text-[11px] text-zinc-500">
+                          {formatSize(file.size)}
+                        </p>
+                      </div>
+
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        {file.isStl && (
+                          <button
+                            onClick={() => previewStl(file.id)}
+                            title="Afficher en 3D"
+                            className="flex items-center gap-1 px-2.5 py-1.5 bg-zinc-800 hover:bg-sky-500 hover:text-zinc-950 text-zinc-200 rounded-lg text-xs font-medium transition"
+                          >
+                            <Eye className="w-3.5 h-3.5" />
+                            3D
+                          </button>
+                        )}
+                        {isPdfFile && (
+                          <a
+                            href={`/api/file/${file.id}`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            title="Ouvrir le PDF dans la visionneuse du navigateur"
+                            className="flex items-center gap-1 px-2.5 py-1.5 bg-zinc-800 hover:bg-rose-500 hover:text-zinc-950 text-rose-300 rounded-lg text-xs font-medium transition"
+                          >
+                            <FileText className="w-3.5 h-3.5" />
+                            PDF
+                          </a>
+                        )}
+                        <a
+                          href={`/api/file/${file.id}?download=1`}
+                          title="Télécharger le fichier"
+                          className="p-1.5 bg-zinc-800 hover:bg-emerald-500 hover:text-zinc-950 text-zinc-200 rounded-lg transition"
                         >
-                          <Eye className="w-3.5 h-3.5" />
-                          3D
-                        </button>
-                      )}
-                      <a
-                        href={`/api/file/${file.id}?download=1`}
-                        title="Télécharger le fichier"
-                        className="p-1.5 bg-zinc-800 hover:bg-emerald-500 hover:text-zinc-950 text-zinc-200 rounded-lg transition"
-                      >
-                        <Download className="w-4 h-4" />
-                      </a>
+                          <Download className="w-4 h-4" />
+                        </a>
+                      </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>

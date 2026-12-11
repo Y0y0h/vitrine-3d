@@ -1,12 +1,14 @@
-import { google } from 'googleapis';
+import { google, drive_v3 } from 'googleapis';
 import { unstable_cache } from 'next/cache';
+
+const SCOPES = ['https://www.googleapis.com/auth/drive'];
 
 const auth = new google.auth.GoogleAuth({
   credentials: {
     client_email: process.env.GOOGLE_CLIENT_EMAIL,
     private_key: process.env.GOOGLE_PRIVATE_KEY?.replace(/\\n/g, '\n'),
   },
-  scopes: ['https://www.googleapis.com/auth/drive'],
+  scopes: SCOPES,
 });
 
 export const drive = google.drive({ version: 'v3', auth });
@@ -17,6 +19,21 @@ export interface DriveItem {
   mimeType: string;
   size?: string;
   isStl: boolean;
+  isImage: boolean;
+  isPdf: boolean;
+}
+
+export interface BrowseEntry {
+  id: string;
+  rawName: string;
+  displayName: string;
+  isCategory: boolean;
+  coverImageId?: string;
+}
+
+export interface FolderBrowseResult {
+  folderId: string;
+  entries: BrowseEntry[];
 }
 
 export interface FolderNode {
@@ -28,187 +45,216 @@ export interface FolderNode {
   totalFilesCount: number;
 }
 
-export interface BrowseEntry {
-  id: string;
-  rawName: string;
-  displayName: string;
-  isCategory: boolean; // true si le nom commence par "1.", "2.", "3."...
-  coverImageId?: string;
-}
-
-export interface FolderBrowseResult {
-  folderId: string;
-  entries: BrowseEntry[];
-}
-
 export interface ModelDetails {
   id: string;
+  name: string;
+  description?: string;
   images: DriveItem[];
   folderTree: FolderNode[];
   totalStlCount: number;
-  description?: string;
 }
 
-// Détecte un préfixe numéroté de type "1.Nom", "2. Nom", "12.Nom"
-const CATEGORY_PREFIX_REGEX = /^(\d+)\.\s*(.+)$/;
-const PRINT_FILE_REGEX = /\.(stl|3mf|obj|lys|chitubox|ctb|zip|rar|7z)$/i;
-const IMAGE_FILE_REGEX = /\.(jpg|jpeg|png|webp|gif|avif)$/i;
+const IMAGE_EXTENSIONS = ['.jpg', '.jpeg', '.png', '.webp', '.gif'];
+const CATEGORY_PREFIX_REGEX = /^\d+\s*\.\s*/;
 
-export function parseFolderLabel(rawName: string): {
-  isCategory: boolean;
+function isImageFile(name: string, mimeType: string): boolean {
+  const lower = name.toLowerCase();
+  return (
+    mimeType.startsWith('image/') ||
+    IMAGE_EXTENSIONS.some((ext) => lower.endsWith(ext))
+  );
+}
+
+function isStlFile(name: string): boolean {
+  return name.toLowerCase().endsWith('.stl');
+}
+
+function isPdfFile(name: string, mimeType: string): boolean {
+  return (
+    name.toLowerCase().endsWith('.pdf') || mimeType === 'application/pdf'
+  );
+}
+
+function parseFolderName(rawName: string): {
   displayName: string;
+  isCategory: boolean;
 } {
-  const match = rawName.match(CATEGORY_PREFIX_REGEX);
-  if (match) {
-    return {
-      isCategory: true,
-      displayName: match[2].trim(),
-    };
-  }
-  return {
-    isCategory: false,
-    displayName: rawName,
-  };
+  const isCategory = CATEGORY_PREFIX_REGEX.test(rawName);
+  const displayName = isCategory
+    ? rawName.replace(CATEGORY_PREFIX_REGEX, '').trim()
+    : rawName.trim();
+  return { displayName: displayName || rawName, isCategory };
 }
 
-// Trouve une image de couverture (directe ou dans un sous-dossier jusqu'à 2 niveaux)
-async function findCoverImage(folderId: string, depth = 0): Promise<string | undefined> {
-  if (depth > 2) return undefined;
+async function listAllChildren(folderId: string) {
+  const allFiles: drive_v3.Schema$File[] = [];
+  let pageToken: string | undefined = undefined;
 
-  const res = await drive.files.list({
-    q: `'${folderId}' in parents and trashed = false`,
-    fields: 'files(id, name, mimeType)',
-    pageSize: 25,
-    orderBy: 'name',
-  });
+  do {
+    const res: { data: drive_v3.Schema$FileList } = await drive.files.list({
+      q: `'${folderId}' in parents and trashed = false`,
+      fields: 'nextPageToken, files(id, name, mimeType, size)',
+      pageSize: 1000,
+      pageToken,
+      supportsAllDrives: true,
+      includeItemsFromAllDrives: true,
+    });
 
-  const items = res.data.files || [];
+    if (res.data.files) {
+      allFiles.push(...res.data.files);
+    }
+    pageToken = res.data.nextPageToken || undefined;
+  } while (pageToken);
 
-  const directImg = items.find(
+  return allFiles.filter(
+    (f) => f.id && f.name && !f.name.startsWith('_vitrine_data')
+  );
+}
+
+// Recherche une image de couverture (directe ou au premier sous-niveau)
+async function findCoverImage(folderId: string): Promise<string | undefined> {
+  const children = await listAllChildren(folderId);
+
+  const directImg = children.find(
     (f) =>
-      f.id &&
-      f.name &&
-      (f.mimeType?.startsWith('image/') || IMAGE_FILE_REGEX.test(f.name))
+      f.mimeType !== 'application/vnd.google-apps.folder' &&
+      isImageFile(f.name!, f.mimeType || '')
   );
   if (directImg?.id) return directImg.id;
 
-  const firstSub = items.find(
-    (f) => f.id && f.mimeType === 'application/vnd.google-apps.folder'
-  );
-  if (firstSub?.id) {
-    return findCoverImage(firstSub.id, depth + 1);
+  const subFolders = children
+    .filter((f) => f.mimeType === 'application/vnd.google-apps.folder')
+    .sort((a, b) =>
+      (a.name || '').localeCompare(b.name || '', 'fr', { numeric: true })
+    );
+
+  for (const sub of subFolders.slice(0, 4)) {
+    const subChildren = await listAllChildren(sub.id!);
+    const subImg = subChildren.find(
+      (f) =>
+        f.mimeType !== 'application/vnd.google-apps.folder' &&
+        isImageFile(f.name!, f.mimeType || '')
+    );
+    if (subImg?.id) return subImg.id;
   }
 
   return undefined;
 }
 
-// Liste le contenu d'un dossier de navigation (racine ou sous-catégorie "1.", "2."...)
-export const getCachedFolderChildren = unstable_cache(
-  async (folderId?: string): Promise<FolderBrowseResult> => {
-    const targetId = folderId || process.env.GOOGLE_DRIVE_FOLDER_ID;
-    if (!targetId) throw new Error('GOOGLE_DRIVE_FOLDER_ID manquant');
+// Charge le contenu d'un dossier de navigation (rubriques + modèles 3D)
+async function fetchFolderEntries(folderId: string): Promise<FolderBrowseResult> {
+  const children = await listAllChildren(folderId);
 
-    const res = await drive.files.list({
-      q: `'${targetId}' in parents and mimeType = 'application/vnd.google-apps.folder' and trashed = false`,
-      fields: 'files(id, name)',
-      pageSize: 1000,
-      orderBy: 'name',
-    });
+  const folders = children
+    .filter((f) => f.mimeType === 'application/vnd.google-apps.folder')
+    .sort((a, b) =>
+      (a.name || '').localeCompare(b.name || '', 'fr', { numeric: true })
+    );
 
-    const folders = res.data.files || [];
-    const entries: BrowseEntry[] = [];
+  const entries: BrowseEntry[] = await Promise.all(
+    folders.map(async (folder) => {
+      const rawName = folder.name!;
+      const { displayName, isCategory } = parseFolderName(rawName);
+      const coverImageId = await findCoverImage(folder.id!);
 
-    // Parallélisation par paquets de 10 pour récupérer les miniatures rapidement
-    for (let i = 0; i < folders.length; i += 10) {
-      const batch = folders.slice(i, i + 10);
-      const batchResults = await Promise.all(
-        batch.map(async (f) => {
-          if (!f.id || !f.name) return null;
-          const { isCategory, displayName } = parseFolderLabel(f.name);
-          const coverImageId = await findCoverImage(f.id);
-          return {
-            id: f.id,
-            rawName: f.name,
-            displayName,
-            isCategory,
-            coverImageId,
-          };
-        })
-      );
+      return {
+        id: folder.id!,
+        rawName,
+        displayName,
+        isCategory,
+        coverImageId,
+      };
+    })
+  );
 
-      for (const item of batchResults) {
-        if (item) entries.push(item);
-      }
+  // Rubriques en premier, puis modèles 3D, triés naturellement
+  entries.sort((a, b) => {
+    if (a.isCategory !== b.isCategory) {
+      return a.isCategory ? -1 : 1;
     }
+    return a.rawName.localeCompare(b.rawName, 'fr', { numeric: true });
+  });
 
-    return {
-      folderId: targetId,
-      entries,
-    };
+  return { folderId, entries };
+}
+
+export const getBrowseFolder = unstable_cache(
+  async (folderId: string): Promise<FolderBrowseResult> => {
+    return fetchFolderEntries(folderId);
   },
-  ['vitrine-folder-browse'],
+  ['vitrine-browse-folder'],
   { revalidate: 86400, tags: ['drive-data'] }
 );
 
-// Exploration récursive de l'arborescence d'un modèle final
-async function buildFolderNode(
+export const getRootBrowseFolder = async (): Promise<FolderBrowseResult> => {
+  const rootId = process.env.GOOGLE_DRIVE_FOLDER_ID;
+  if (!rootId) {
+    return { folderId: 'root', entries: [] };
+  }
+  return getBrowseFolder(rootId);
+};
+
+// Construit récursivement l'arborescence d'un modèle 3D
+async function buildFolderTree(
   folderId: string,
   folderName: string,
-  allModelImages: DriveItem[]
-): Promise<FolderNode | null> {
-  const res = await drive.files.list({
-    q: `'${folderId}' in parents and trashed = false`,
-    fields: 'files(id, name, mimeType, size)',
-    pageSize: 1000,
-    orderBy: 'name',
-  });
+  allImagesCollector: DriveItem[]
+): Promise<FolderNode> {
+  const children = await listAllChildren(folderId);
 
-  const items = res.data.files || [];
   const files: DriveItem[] = [];
   const images: DriveItem[] = [];
-  const childFolderMeta: { id: string; name: string }[] = [];
+  const subFolderRaw: Array<{ id: string; name: string }> = [];
 
-  for (const item of items) {
-    if (!item.id || !item.name || !item.mimeType) continue;
+  for (const child of children) {
+    const id = child.id!;
+    const name = child.name!;
+    const mimeType = child.mimeType || '';
 
-    if (item.mimeType === 'application/vnd.google-apps.folder') {
-      childFolderMeta.push({ id: item.id, name: item.name });
-    } else if (PRINT_FILE_REGEX.test(item.name)) {
-      files.push({
-        id: item.id,
-        name: item.name,
-        mimeType: item.mimeType,
-        size: item.size || undefined,
-        isStl: item.name.toLowerCase().endsWith('.stl'),
-      });
-    } else if (
-      item.mimeType.startsWith('image/') ||
-      IMAGE_FILE_REGEX.test(item.name)
-    ) {
+    if (mimeType === 'application/vnd.google-apps.folder') {
+      subFolderRaw.push({ id, name });
+    } else if (isImageFile(name, mimeType)) {
       const imgItem: DriveItem = {
-        id: item.id,
-        name: item.name,
-        mimeType: item.mimeType,
-        size: item.size || undefined,
+        id,
+        name,
+        mimeType,
+        size: child.size || undefined,
         isStl: false,
+        isImage: true,
+        isPdf: false,
       };
       images.push(imgItem);
-      allModelImages.push(imgItem);
+      allImagesCollector.push(imgItem);
+    } else {
+      // Inclut les STL, PDF et tout autre fichier imprimable/document
+      files.push({
+        id,
+        name,
+        mimeType,
+        size: child.size || undefined,
+        isStl: isStlFile(name),
+        isImage: false,
+        isPdf: isPdfFile(name, mimeType),
+      });
     }
   }
 
-  const subFolders: FolderNode[] = [];
-  for (const child of childFolderMeta) {
-    const childNode = await buildFolderNode(child.id, child.name, allModelImages);
-    if (childNode) subFolders.push(childNode);
-  }
+  files.sort((a, b) => a.name.localeCompare(b.name, 'fr', { numeric: true }));
+  images.sort((a, b) => a.name.localeCompare(b.name, 'fr', { numeric: true }));
+  subFolderRaw.sort((a, b) =>
+    a.name.localeCompare(b.name, 'fr', { numeric: true })
+  );
 
-  const subFilesTotal = subFolders.reduce((acc, s) => acc + s.totalFilesCount, 0);
-  const totalFilesCount = files.length + subFilesTotal;
+  const subFolders = await Promise.all(
+    subFolderRaw.map((sub) =>
+      buildFolderTree(sub.id, sub.name, allImagesCollector)
+    )
+  );
 
-  if (totalFilesCount === 0 && images.length === 0 && subFolders.length === 0) {
-    return null;
-  }
+  const subFilesCount = subFolders.reduce(
+    (sum, sub) => sum + sub.totalFilesCount,
+    0
+  );
 
   return {
     id: folderId,
@@ -216,86 +262,75 @@ async function buildFolderNode(
     files,
     images,
     subFolders,
-    totalFilesCount,
+    totalFilesCount: files.length + subFilesCount,
   };
 }
 
-export const getCachedModelDetails = unstable_cache(
-  async (folderId: string): Promise<ModelDetails> => {
-    const res = await drive.files.list({
-      q: `'${folderId}' in parents and trashed = false`,
-      fields: 'files(id, name, mimeType, size)',
-      pageSize: 1000,
-      orderBy: 'name',
-    });
+function countStlInTree(nodes: FolderNode[]): number {
+  let count = 0;
+  for (const node of nodes) {
+    count += node.files.filter((f) => f.isStl).length;
+    count += countStlInTree(node.subFolders);
+  }
+  return count;
+}
 
-    const items = res.data.files || [];
-    const images: DriveItem[] = [];
-    const rootPrintFiles: DriveItem[] = [];
-    const innerFolders: { id: string; name: string }[] = [];
-    let description = '';
+async function fetchModelDetails(modelId: string): Promise<ModelDetails> {
+  const meta = await drive.files.get({
+    fileId: modelId,
+    fields: 'id, name, description',
+    supportsAllDrives: true,
+  });
 
-    for (const item of items) {
-      if (!item.id || !item.name || !item.mimeType) continue;
-      const lowerName = item.name.toLowerCase();
+  const modelName = meta.data.name || 'Modèle 3D';
+  const allImages: DriveItem[] = [];
 
-      if (item.mimeType === 'application/vnd.google-apps.folder') {
-        innerFolders.push({ id: item.id, name: item.name });
-      } else if (
-        item.mimeType.startsWith('image/') ||
-        IMAGE_FILE_REGEX.test(lowerName)
-      ) {
-        images.push({
-          id: item.id,
-          name: item.name,
-          mimeType: item.mimeType,
-          size: item.size || undefined,
-          isStl: false,
-        });
-      } else if (PRINT_FILE_REGEX.test(lowerName)) {
-        rootPrintFiles.push({
-          id: item.id,
-          name: item.name,
-          mimeType: item.mimeType,
-          size: item.size || undefined,
-          isStl: lowerName.endsWith('.stl'),
-        });
-      } else if (lowerName === 'description.txt' || lowerName === 'info.txt') {
-        const txtRes = await drive.files.get(
-          { fileId: item.id, alt: 'media' },
-          { responseType: 'text' }
-        );
-        description = String(txtRes.data || '');
-      }
-    }
+  const rootNode = await buildFolderTree(modelId, modelName, allImages);
 
-    const folderTree: FolderNode[] = [];
-    if (rootPrintFiles.length > 0) {
-      folderTree.push({
-        id: `${folderId}-root`,
-        name: 'Fichiers principaux',
-        files: rootPrintFiles,
-        images: [],
-        subFolders: [],
-        totalFilesCount: rootPrintFiles.length,
-      });
-    }
+  // Si le modèle contient des fichiers directement à sa racine (sans sous-dossier),
+  // on expose ce nœud racine en premier pour qu'ils restent accessibles et téléchargeables.
+  const folderTree: FolderNode[] =
+    rootNode.files.length > 0
+      ? [
+          {
+            id: rootNode.id,
+            name: 'Fichiers principaux',
+            files: rootNode.files,
+            images: rootNode.images,
+            subFolders: [],
+            totalFilesCount: rootNode.files.length,
+          },
+          ...rootNode.subFolders,
+        ]
+      : rootNode.subFolders;
 
-    for (const sub of innerFolders) {
-      const node = await buildFolderNode(sub.id, sub.name, images);
-      if (node) folderTree.push(node);
-    }
+  return {
+    id: modelId,
+    name: parseFolderName(modelName).displayName,
+    description: meta.data.description || undefined,
+    images: allImages,
+    folderTree,
+    totalStlCount: countStlInTree(folderTree),
+  };
+}
 
-    const totalStlCount = folderTree.reduce((acc, n) => acc + n.totalFilesCount, 0);
-
-    return {
-      id: folderId,
-      images,
-      folderTree,
-      totalStlCount,
-      description,
-    };
+export const getModelDetails = unstable_cache(
+  async (modelId: string): Promise<ModelDetails> => {
+    return fetchModelDetails(modelId);
   },
   ['vitrine-model-details'],
   { revalidate: 86400, tags: ['drive-data'] }
 );
+
+// Alias de compatibilité pour les routes API et page.tsx
+export const getCachedModelDetails = getModelDetails;
+
+export async function getCachedFolderChildren(
+  folderId?: string
+): Promise<FolderBrowseResult> {
+  const targetId = folderId || process.env.GOOGLE_DRIVE_FOLDER_ID;
+  if (!targetId) {
+    return { folderId: 'root', entries: [] };
+  }
+  return getBrowseFolder(targetId);
+}
