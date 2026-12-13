@@ -1,5 +1,4 @@
 import { drive } from './drive';
-import { Readable } from 'stream';
 
 export interface FavoriteItem {
   id: string;
@@ -7,13 +6,15 @@ export interface FavoriteItem {
   parentName: string;
   coverImageId?: string;
   addedAt: string;
+  comment?: string;
 }
 
 export interface CheckedItem {
   id: string;
   name: string;
-  date: string;
-  ancestorIds?: string[]; // Liste des IDs de tous les dossiers parents + lui-même
+  date: string; // YYYY-MM-DD
+  ancestorIds: string[];
+  comment?: string;
 }
 
 export interface UserMetadata {
@@ -23,80 +24,134 @@ export interface UserMetadata {
 
 const DATA_FILENAME = '_vitrine_data.json';
 
-let cachedDataFileId: string | null = null;
+const DEFAULT_DATA: UserMetadata = {
+  favorites: [],
+  checked: {},
+};
 
-async function findDataFileId(rootId: string): Promise<string | null> {
-  if (cachedDataFileId) return cachedDataFileId;
+async function findDataFileId(): Promise<string | null> {
+  const rootId = process.env.GOOGLE_DRIVE_FOLDER_ID;
+  if (!rootId) return null;
 
   const res = await drive.files.list({
-    q: `'${rootId}' in parents and name contains '_vitrine_data' and trashed = false`,
-    fields: 'files(id, name)',
-    pageSize: 5,
+    q: `'${rootId}' in parents and name = '${DATA_FILENAME}' and trashed = false`,
+    fields: 'files(id)',
+    pageSize: 1,
     supportsAllDrives: true,
     includeItemsFromAllDrives: true,
   });
 
-  const foundId = res.data.files?.[0]?.id || null;
-  if (foundId) cachedDataFileId = foundId;
-  return foundId;
+  return res.data.files?.[0]?.id || null;
 }
 
 export async function getUserMetadata(): Promise<UserMetadata> {
-  const rootId = process.env.GOOGLE_DRIVE_FOLDER_ID;
-  if (!rootId) return { favorites: [], checked: {} };
-
   try {
-    const fileId = await findDataFileId(rootId);
-    if (!fileId) return { favorites: [], checked: {} };
+    const fileId = await findDataFileId();
+    if (!fileId) return { ...DEFAULT_DATA };
 
     const res = await drive.files.get(
       { fileId, alt: 'media', supportsAllDrives: true },
-      { responseType: 'text' }
+      { responseType: 'json' }
     );
 
-    const rawText =
-      typeof res.data === 'string' ? res.data : JSON.stringify(res.data || '');
-    const raw = rawText.trim()
-      ? JSON.parse(rawText)
-      : { favorites: [], checked: {} };
-    const data = raw as Partial<UserMetadata>;
-
+    const parsed = res.data as Partial<UserMetadata>;
     return {
-      favorites: Array.isArray(data?.favorites) ? data.favorites : [],
+      favorites: Array.isArray(parsed.favorites) ? parsed.favorites : [],
       checked:
-        data?.checked && typeof data.checked === 'object' ? data.checked : {},
+        parsed.checked && typeof parsed.checked === 'object'
+          ? parsed.checked
+          : {},
     };
   } catch (error) {
-    cachedDataFileId = null;
     console.error('Erreur lecture _vitrine_data.json:', error);
-    return { favorites: [], checked: {} };
+    return { ...DEFAULT_DATA };
   }
 }
 
 export async function saveUserMetadata(data: UserMetadata): Promise<void> {
   const rootId = process.env.GOOGLE_DRIVE_FOLDER_ID;
-  if (!rootId) throw new Error('GOOGLE_DRIVE_FOLDER_ID manquant');
-
-  const existingFileId = await findDataFileId(rootId);
-  if (!existingFileId) {
-    throw new Error(
-      `Fichier ${DATA_FILENAME} introuvable dans le dossier racine.`
-    );
+  if (!rootId) {
+    throw new Error('GOOGLE_DRIVE_FOLDER_ID manquant');
   }
 
-  const jsonContent = JSON.stringify(data, null, 2);
+  const content = JSON.stringify(data, null, 2);
+  const existingId = await findDataFileId();
 
-  try {
+  if (existingId) {
     await drive.files.update({
-      fileId: existingFileId,
+      fileId: existingId,
       media: {
         mimeType: 'application/json',
-        body: Readable.from([jsonContent]),
+        body: content,
       },
       supportsAllDrives: true,
     });
-  } catch (error) {
-    cachedDataFileId = null;
-    throw error;
+  } else {
+    await drive.files.create({
+      requestBody: {
+        name: DATA_FILENAME,
+        parents: [rootId],
+        mimeType: 'application/json',
+      },
+      media: {
+        mimeType: 'application/json',
+        body: content,
+      },
+      supportsAllDrives: true,
+    });
   }
+}
+
+export async function updateUserMetadata(
+  payload:
+    | { action: 'toggleFavorite'; item: FavoriteItem }
+    | { action: 'setFavorite'; item: FavoriteItem }
+    | { action: 'removeFavorite'; id: string }
+    | {
+        action: 'setCheck';
+        id: string;
+        name: string;
+        date: string;
+        ancestorIds: string[];
+        comment?: string;
+      }
+    | { action: 'removeCheck'; id: string }
+): Promise<UserMetadata> {
+  const current = await getUserMetadata();
+
+  if (payload.action === 'toggleFavorite') {
+    const exists = current.favorites.some((f) => f.id === payload.item.id);
+    if (exists) {
+      current.favorites = current.favorites.filter(
+        (f) => f.id !== payload.item.id
+      );
+    } else {
+      current.favorites = [payload.item, ...current.favorites];
+    }
+  } else if (payload.action === 'setFavorite') {
+    const idx = current.favorites.findIndex((f) => f.id === payload.item.id);
+    if (idx >= 0) {
+      current.favorites[idx] = {
+        ...current.favorites[idx],
+        ...payload.item,
+      };
+    } else {
+      current.favorites = [payload.item, ...current.favorites];
+    }
+  } else if (payload.action === 'removeFavorite') {
+    current.favorites = current.favorites.filter((f) => f.id !== payload.id);
+  } else if (payload.action === 'setCheck') {
+    current.checked[payload.id] = {
+      id: payload.id,
+      name: payload.name,
+      date: payload.date,
+      ancestorIds: payload.ancestorIds,
+      comment: payload.comment?.trim() || undefined,
+    };
+  } else if (payload.action === 'removeCheck') {
+    delete current.checked[payload.id];
+  }
+
+  await saveUserMetadata(current);
+  return current;
 }

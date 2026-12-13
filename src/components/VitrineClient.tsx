@@ -30,6 +30,7 @@ import {
   Circle,
   Calendar,
   FileText,
+  MessageSquare,
 } from 'lucide-react';
 
 function findFirstStl(nodes: FolderNode[]): DriveItem | undefined {
@@ -65,10 +66,17 @@ export default function VitrineClient({
   const [visibleCount, setVisibleCount] = useState<number>(ITEMS_PER_PAGE);
   const [refreshing, setRefreshing] = useState(false);
 
-  // Données persistantes Drive (Favoris & Checks datés)
+  // Données persistantes Drive (Favoris & Checks datés + commentaires)
   const [userData, setUserData] = useState<UserMetadata>(initialUserData);
+
+  // État éditeur Check (date + commentaire)
   const [datePickerNodeId, setDatePickerNodeId] = useState<string | null>(null);
   const [selectedDateInput, setSelectedDateInput] = useState<string>('');
+  const [checkCommentInput, setCheckCommentInput] = useState<string>('');
+
+  // État éditeur Favori (commentaire sur sous-dossier ou modèle principal)
+  const [favEditorTargetId, setFavEditorTargetId] = useState<string | null>(null);
+  const [favCommentInput, setFavCommentInput] = useState<string>('');
 
   // Téléchargement en lot d'un sous-dossier terminal
   const [downloadingFolderId, setDownloadingFolderId] = useState<string | null>(null);
@@ -137,19 +145,40 @@ export default function VitrineClient({
     window.location.reload();
   };
 
-  // Toggle Favori INSTANTANÉ
-  const toggleFavoriteItem = async (
+  // Ouvre le panneau d'édition/ajout d'un Favori avec commentaire
+  const handleOpenFavoriteEditor = (e: React.MouseEvent, targetId: string) => {
+    e.stopPropagation();
+    setDatePickerNodeId(null);
+    if (favEditorTargetId === targetId) {
+      setFavEditorTargetId(null);
+      return;
+    }
+    const existing = userData.favorites.find((f) => f.id === targetId);
+    setFavCommentInput(existing?.comment || '');
+    setFavEditorTargetId(targetId);
+  };
+
+  // Enregistre (ou met à jour) un Favori + son commentaire
+  const handleSaveFavorite = async (
     e: React.MouseEvent,
-    favItem: FavoriteItem
+    baseItem: Omit<FavoriteItem, 'addedAt' | 'comment'>
   ) => {
     e.stopPropagation();
     const previousData = userData;
+    const existing = userData.favorites.find((f) => f.id === baseItem.id);
+    const cleanedComment = favCommentInput.trim() || undefined;
 
-    const exists = userData.favorites.some((f) => f.id === favItem.id);
-    const optimisticFavorites = exists
-      ? userData.favorites.filter((f) => f.id !== favItem.id)
-      : [{ ...favItem, addedAt: getTodayISO() }, ...userData.favorites];
+    const itemToSave: FavoriteItem = {
+      ...baseItem,
+      addedAt: existing?.addedAt || getTodayISO(),
+      comment: cleanedComment,
+    };
 
+    const optimisticFavorites = existing
+      ? userData.favorites.map((f) => (f.id === baseItem.id ? itemToSave : f))
+      : [itemToSave, ...userData.favorites];
+
+    setFavEditorTargetId(null);
     setUserData({
       ...userData,
       favorites: optimisticFavorites,
@@ -159,7 +188,7 @@ export default function VitrineClient({
       const res = await fetch('/api/userdata', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'toggleFavorite', item: favItem }),
+        body: JSON.stringify({ action: 'setFavorite', item: itemToSave }),
       });
       if (res.ok) {
         const updated: UserMetadata = await res.json();
@@ -174,18 +203,48 @@ export default function VitrineClient({
     }
   };
 
+  // Retire un élément des Favoris
+  const handleRemoveFavorite = async (e: React.MouseEvent, targetId: string) => {
+    e.stopPropagation();
+    const previousData = userData;
+
+    setFavEditorTargetId(null);
+    setUserData({
+      ...userData,
+      favorites: userData.favorites.filter((f) => f.id !== targetId),
+    });
+
+    try {
+      const res = await fetch('/api/userdata', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'removeFavorite', id: targetId }),
+      });
+      if (res.ok) {
+        const updated: UserMetadata = await res.json();
+        setUserData(updated);
+      } else {
+        setUserData(previousData);
+      }
+    } catch {
+      setUserData(previousData);
+    }
+  };
+
   const handleOpenCheckPicker = (e: React.MouseEvent, node: FolderNode) => {
     e.stopPropagation();
+    setFavEditorTargetId(null);
     if (datePickerNodeId === node.id) {
       setDatePickerNodeId(null);
       return;
     }
     const existing = userData.checked[node.id];
     setSelectedDateInput(existing?.date || getTodayISO());
+    setCheckCommentInput(existing?.comment || '');
     setDatePickerNodeId(node.id);
   };
 
-  // Validation Check INSTANTANÉE avec enregistrement de toute la lignée des parents
+  // Validation Check INSTANTANÉE (date + commentaire + lignée des parents)
   const handleSaveCheckDate = async (
     e: React.MouseEvent,
     node: FolderNode,
@@ -194,6 +253,7 @@ export default function VitrineClient({
     e.stopPropagation();
     const previousData = userData;
     const chosenDate = selectedDateInput || getTodayISO();
+    const cleanedComment = checkCommentInput.trim() || undefined;
 
     const ancestorIds = Array.from(
       new Set([
@@ -214,6 +274,7 @@ export default function VitrineClient({
           name: node.name,
           date: chosenDate,
           ancestorIds,
+          comment: cleanedComment,
         },
       },
     });
@@ -228,6 +289,7 @@ export default function VitrineClient({
           name: node.name,
           date: chosenDate,
           ancestorIds,
+          comment: cleanedComment,
         }),
       });
       if (res.ok) {
@@ -389,6 +451,7 @@ export default function VitrineClient({
     setModelDetails(null);
     setOpenFolders({});
     setDatePickerNodeId(null);
+    setFavEditorTargetId(null);
     setLoadingDetails(true);
     setSelectedImgId(entry.coverImageId || '');
     setActiveTab('images');
@@ -473,9 +536,15 @@ export default function VitrineClient({
       ]
     : currentEntries;
 
-  const filteredEntries = effectiveEntries.filter((e) =>
-    e.displayName.toLowerCase().includes(search.toLowerCase())
-  );
+  const filteredEntries = effectiveEntries.filter((e) => {
+    const favComment =
+      userData.favorites.find((f) => f.id === e.id)?.comment || '';
+    const q = search.toLowerCase();
+    return (
+      e.displayName.toLowerCase().includes(q) ||
+      favComment.toLowerCase().includes(q)
+    );
+  });
   const displayedEntries = filteredEntries.slice(0, visibleCount);
 
   const topCategories = initialEntries.filter((e) => e.isCategory);
@@ -489,10 +558,12 @@ export default function VitrineClient({
     const isOpen = !!openFolders[node.id];
     const nodeImages = node.images || [];
     const nodeSubFolders = node.subFolders || [];
-    const isFavorite = userData.favorites.some((f) => f.id === node.id);
+    const favoriteInfo = userData.favorites.find((f) => f.id === node.id);
+    const isFavorite = !!favoriteInfo;
     const checkedInfo = userData.checked[node.id];
     const subCheckedCount = getCheckedCountForFolder(node.id);
     const isPickingDate = datePickerNodeId === node.id;
+    const isEditingFavorite = favEditorTargetId === node.id;
     const isLeafFolder = nodeSubFolders.length === 0 && node.files.length > 0;
 
     return (
@@ -510,40 +581,68 @@ export default function VitrineClient({
           onClick={() => toggleFolder(node.id, nodeImages)}
           className="w-full flex items-center justify-between p-3 hover:bg-zinc-800/50 transition cursor-pointer gap-2"
         >
-          <div className="flex items-center gap-2 text-sm font-semibold min-w-0">
-            <ChevronRight
-              className={`w-4 h-4 text-zinc-400 transition-transform duration-200 shrink-0 ${
-                isOpen ? 'rotate-90' : ''
-              }`}
-            />
-            <FolderOpen
-              className={`w-4 h-4 shrink-0 ${
-                checkedInfo
-                  ? 'text-emerald-400'
-                  : depth === 0
-                  ? 'text-sky-400'
-                  : 'text-indigo-400'
-              }`}
-            />
-            <span
-              className={`truncate ${
-                checkedInfo
-                  ? 'text-emerald-300'
-                  : depth === 0
-                  ? 'text-sky-400'
-                  : 'text-zinc-200'
-              }`}
-            >
-              {node.name}
-            </span>
-
-            {!checkedInfo && subCheckedCount > 0 && (
+          <div className="flex flex-col min-w-0 flex-1 gap-1">
+            <div className="flex items-center gap-2 text-sm font-semibold min-w-0">
+              <ChevronRight
+                className={`w-4 h-4 text-zinc-400 transition-transform duration-200 shrink-0 ${
+                  isOpen ? 'rotate-90' : ''
+                }`}
+              />
+              <FolderOpen
+                className={`w-4 h-4 shrink-0 ${
+                  checkedInfo
+                    ? 'text-emerald-400'
+                    : depth === 0
+                    ? 'text-sky-400'
+                    : 'text-indigo-400'
+                }`}
+              />
               <span
-                title={`${subCheckedCount} élément(s) réalisé(s) dans ce dossier`}
-                className="inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 rounded-full bg-emerald-500 text-zinc-950 text-[11px] font-bold shrink-0"
+                className={`truncate ${
+                  checkedInfo
+                    ? 'text-emerald-300'
+                    : depth === 0
+                    ? 'text-sky-400'
+                    : 'text-zinc-200'
+                }`}
               >
-                {subCheckedCount}
+                {node.name}
               </span>
+
+              {!checkedInfo && subCheckedCount > 0 && (
+                <span
+                  title={`${subCheckedCount} élément(s) réalisé(s) dans ce dossier`}
+                  className="inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 rounded-full bg-emerald-500 text-zinc-950 text-[11px] font-bold shrink-0"
+                >
+                  {subCheckedCount}
+                </span>
+              )}
+            </div>
+
+            {/* Affichage discret des commentaires Favori et/ou Check s'ils existent */}
+            {(favoriteInfo?.comment || checkedInfo?.comment) && (
+              <div className="pl-6 flex flex-wrap items-center gap-1.5 text-[11px]">
+                {favoriteInfo?.comment && (
+                  <span
+                    onClick={(e) => handleOpenFavoriteEditor(e, node.id)}
+                    title="Modifier le commentaire du favori"
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-500/10 border border-amber-500/25 text-amber-300 hover:bg-amber-500/20 max-w-full"
+                  >
+                    <Star className="w-2.5 h-2.5 fill-amber-400 shrink-0" />
+                    <span className="truncate">{favoriteInfo.comment}</span>
+                  </span>
+                )}
+                {checkedInfo?.comment && (
+                  <span
+                    onClick={(e) => handleOpenCheckPicker(e, node)}
+                    title="Modifier le commentaire du check"
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-500/10 border border-emerald-500/25 text-emerald-300 hover:bg-emerald-500/20 max-w-full"
+                  >
+                    <MessageSquare className="w-2.5 h-2.5 shrink-0" />
+                    <span className="truncate">{checkedInfo.comment}</span>
+                  </span>
+                )}
+              </div>
             )}
           </div>
 
@@ -551,7 +650,11 @@ export default function VitrineClient({
             {checkedInfo && (
               <span
                 onClick={(e) => handleOpenCheckPicker(e, node)}
-                title="Modifier la date ou décocher"
+                title={
+                  checkedInfo.comment
+                    ? `${checkedInfo.comment} — Cliquer pour modifier`
+                    : 'Modifier la date ou le commentaire'
+                }
                 className="hidden sm:flex items-center gap-1 text-[11px] font-medium text-emerald-300 bg-emerald-500/15 border border-emerald-500/30 px-2 py-0.5 rounded-full hover:bg-emerald-500/25"
               >
                 <Calendar className="w-3 h-3" />
@@ -564,11 +667,11 @@ export default function VitrineClient({
                 {nodeImages.slice(0, 2).map((img) => (
                   <img
                     key={img.id}
-                    src={`/api/file/${img.id}`}
+                    src={`/api/file/${img.id}?thumb=1`}
                     alt={img.name}
                     title={`Afficher ${img.name}`}
                     onClick={(e) => previewFolderImage(e, img.id)}
-                    className={`w-8 h-8 object-cover rounded-lg border transition hover:scale-105 ${
+                    className={`w-8 h-8 object-contain bg-zinc-950 rounded-lg border transition hover:scale-105 ${
                       selectedImgId === img.id && activeTab === 'images'
                         ? 'border-emerald-400 ring-1 ring-emerald-400'
                         : 'border-zinc-700 hover:border-emerald-400'
@@ -596,19 +699,15 @@ export default function VitrineClient({
               </button>
             )}
 
-            {/* Bouton Étoile Favori */}
+            {/* Bouton Étoile Favori (ouvre l'éditeur de commentaire favori) */}
             <button
               type="button"
-              onClick={(e) =>
-                toggleFavoriteItem(e, {
-                  id: node.id,
-                  name: node.name,
-                  parentName: selectedModel?.displayName || '',
-                  coverImageId: node.images?.[0]?.id || selectedModel?.coverImageId,
-                  addedAt: getTodayISO(),
-                })
+              onClick={(e) => handleOpenFavoriteEditor(e, node.id)}
+              title={
+                isFavorite
+                  ? 'Modifier le commentaire ou retirer des favoris'
+                  : 'Ajouter aux favoris avec un commentaire'
               }
-              title={isFavorite ? 'Retirer des favoris' : 'Ajouter aux favoris'}
               className={`p-1.5 rounded-lg transition ${
                 isFavorite
                   ? 'text-amber-400 bg-amber-500/15 hover:bg-amber-500/25'
@@ -618,7 +717,7 @@ export default function VitrineClient({
               <Star className={`w-4 h-4 ${isFavorite ? 'fill-amber-400' : ''}`} />
             </button>
 
-            {/* Bouton Check + Date */}
+            {/* Bouton Check + Date + Commentaire */}
             <button
               type="button"
               onClick={(e) => handleOpenCheckPicker(e, node)}
@@ -646,23 +745,111 @@ export default function VitrineClient({
           </div>
         </div>
 
-        {isPickingDate && (
+        {/* Panneau Favori : Commentaire + Valider / Retirer */}
+        {isEditingFavorite && (
           <div
             onClick={(e) => e.stopPropagation()}
-            className="px-3.5 py-2.5 bg-zinc-900 border-t border-zinc-800 flex flex-wrap items-center justify-between gap-2 text-xs"
+            className="px-3.5 py-2.5 bg-zinc-900 border-t border-amber-500/30 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
           >
-            <div className="flex items-center gap-2">
-              <Calendar className="w-3.5 h-3.5 text-emerald-400" />
-              <span className="text-zinc-300">Date :</span>
+            <div className="flex items-center gap-2 flex-1 min-w-0">
+              <Star className="w-3.5 h-3.5 text-amber-400 fill-amber-400 shrink-0" />
               <input
-                type="date"
-                value={selectedDateInput}
-                onChange={(e) => setSelectedDateInput(e.target.value)}
-                className="bg-zinc-950 border border-zinc-700 rounded-lg px-2 py-1 text-zinc-100 focus:outline-none focus:border-emerald-500"
+                type="text"
+                value={favCommentInput}
+                onChange={(e) => setFavCommentInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    handleSaveFavorite(e as unknown as React.MouseEvent, {
+                      id: node.id,
+                      name: node.name,
+                      parentName: selectedModel?.displayName || '',
+                      coverImageId:
+                        node.images?.[0]?.id || selectedModel?.coverImageId,
+                    });
+                  }
+                }}
+                placeholder="Commentaire favori (optionnel, ex: Résine grise, cadeau...)"
+                className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-2.5 py-1 text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-amber-400"
+                autoFocus
               />
             </div>
 
-            <div className="flex items-center gap-1.5">
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={(e) =>
+                  handleSaveFavorite(e, {
+                    id: node.id,
+                    name: node.name,
+                    parentName: selectedModel?.displayName || '',
+                    coverImageId:
+                      node.images?.[0]?.id || selectedModel?.coverImageId,
+                  })
+                }
+                className="px-3 py-1 bg-amber-400 hover:bg-amber-300 text-zinc-950 font-semibold rounded-lg transition"
+              >
+                {isFavorite ? 'Enregistrer' : 'Ajouter aux favoris'}
+              </button>
+              {isFavorite && (
+                <button
+                  type="button"
+                  onClick={(e) => handleRemoveFavorite(e, node.id)}
+                  className="px-2.5 py-1 bg-red-500/15 hover:bg-red-500/25 text-red-300 rounded-lg transition"
+                >
+                  Retirer
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setFavEditorTargetId(null)}
+                className="px-2 py-1 text-zinc-400 hover:text-zinc-200"
+              >
+                Annuler
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Panneau Check : Date + Commentaire + Valider / Décocher */}
+        {isPickingDate && (
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="px-3.5 py-2.5 bg-zinc-900 border-t border-emerald-500/30 flex flex-col gap-2 text-xs"
+          >
+            <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+              <div className="flex items-center gap-2 shrink-0">
+                <Calendar className="w-3.5 h-3.5 text-emerald-400" />
+                <span className="text-zinc-300">Date :</span>
+                <input
+                  type="date"
+                  value={selectedDateInput}
+                  onChange={(e) => setSelectedDateInput(e.target.value)}
+                  className="bg-zinc-950 border border-zinc-700 rounded-lg px-2 py-1 text-zinc-100 focus:outline-none focus:border-emerald-500"
+                />
+              </div>
+
+              <div className="flex items-center gap-2 flex-1 min-w-0">
+                <MessageSquare className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                <input
+                  type="text"
+                  value={checkCommentInput}
+                  onChange={(e) => setCheckCommentInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      handleSaveCheckDate(
+                        e as unknown as React.MouseEvent,
+                        node,
+                        parentChainIds
+                      );
+                    }
+                  }}
+                  placeholder="Note d'impression (optionnel, ex: Échelle 120%, offert à...)"
+                  className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-2.5 py-1 text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-emerald-500"
+                />
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-1.5">
               <button
                 type="button"
                 onClick={(e) => handleSaveCheckDate(e, node, parentChainIds)}
@@ -766,9 +953,12 @@ export default function VitrineClient({
     );
   };
 
-  const isSelectedModelFavorite = selectedModel
-    ? userData.favorites.some((f) => f.id === selectedModel.id)
-    : false;
+  const selectedModelFavoriteInfo = selectedModel
+    ? userData.favorites.find((f) => f.id === selectedModel.id)
+    : undefined;
+  const isSelectedModelFavorite = !!selectedModelFavoriteInfo;
+  const isEditingSelectedModelFav =
+    !!selectedModel && favEditorTargetId === selectedModel.id;
 
   return (
     <div className="min-h-screen bg-zinc-950 text-zinc-100">
@@ -908,9 +1098,10 @@ export default function VitrineClient({
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
               {displayedEntries.map((entry) => {
                 const isFavFolder = entry.id === 'favorites';
-                const isFavoritedEntry = userData.favorites.some(
+                const favoriteEntry = userData.favorites.find(
                   (f) => f.id === entry.id
                 );
+                const isFavoritedEntry = !!favoriteEntry;
                 const checkedInfo = userData.checked[entry.id];
                 const checkedCount = getCheckedCountForFolder(entry.id);
 
@@ -929,7 +1120,7 @@ export default function VitrineClient({
                     <div className="aspect-[4/3] bg-zinc-950 relative overflow-hidden flex items-center justify-center p-1.5">
                       {entry.coverImageId ? (
                         <img
-                          src={`/api/file/${entry.coverImageId}`}
+                          src={`/api/file/${entry.coverImageId}?thumb=1`}
                           alt={entry.displayName}
                           loading="lazy"
                           className="w-full h-full object-contain group-hover:scale-105 transition duration-300"
@@ -962,15 +1153,7 @@ export default function VitrineClient({
                       {!isFavFolder && (isInFavoritesView || isFavoritedEntry) && (
                         <button
                           type="button"
-                          onClick={(e) =>
-                            toggleFavoriteItem(e, {
-                              id: entry.id,
-                              name: entry.displayName,
-                              parentName: '',
-                              coverImageId: entry.coverImageId,
-                              addedAt: getTodayISO(),
-                            })
-                          }
+                          onClick={(e) => handleRemoveFavorite(e, entry.id)}
                           title="Retirer des favoris"
                           className="absolute top-2.5 right-2.5 p-2 rounded-xl bg-zinc-950/85 hover:bg-zinc-900 text-amber-400 border border-amber-400/40 shadow transition"
                         >
@@ -986,7 +1169,7 @@ export default function VitrineClient({
                       )}
                     </div>
 
-                    {/* Pied de carte : Titre + Compteur rond vert des éléments checkés dessous */}
+                    {/* Pied de carte : Titre + Commentaire favori/check + Compteur rond vert */}
                     <div className="p-4 flex flex-col gap-2">
                       <div className="flex items-center justify-between gap-2">
                         <h2
@@ -1004,6 +1187,18 @@ export default function VitrineClient({
                           <ChevronRight className="w-4 h-4 text-zinc-500 group-hover:text-amber-400 shrink-0" />
                         )}
                       </div>
+
+                      {favoriteEntry?.comment && (
+                        <p className="text-xs text-amber-300/90 bg-amber-500/10 border border-amber-500/20 rounded-lg px-2.5 py-1 line-clamp-2">
+                          ★ {favoriteEntry.comment}
+                        </p>
+                      )}
+
+                      {checkedInfo?.comment && (
+                        <p className="text-xs text-emerald-300/90 bg-emerald-500/10 border border-emerald-500/20 rounded-lg px-2.5 py-1 line-clamp-2">
+                          ✓ {checkedInfo.comment}
+                        </p>
+                      )}
 
                       {checkedCount > 0 && (
                         <div className="flex items-center gap-1.5">
@@ -1039,59 +1234,135 @@ export default function VitrineClient({
       {selectedModel && (
         <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-2 sm:p-4">
           <div className="bg-zinc-900 border border-zinc-700 rounded-2xl max-w-6xl w-full h-[92vh] flex flex-col overflow-hidden shadow-2xl">
-            <div className="flex items-start justify-between gap-4 px-6 py-4 border-b border-zinc-800 shrink-0">
-              <div className="min-w-0 flex items-center gap-3">
-                <div className="min-w-0">
-                  <span className="text-xs font-medium text-sky-400">
-                    {breadcrumbs.map((b) => b.label).join(' / ')}
-                  </span>
-                  <h2 className="text-xl sm:text-2xl font-bold truncate">
-                    {selectedModel.displayName}
-                  </h2>
-                  {modelDetails?.description && (
-                    <p className="text-xs text-zinc-400 mt-0.5 line-clamp-1">
-                      {modelDetails.description}
-                    </p>
-                  )}
+            <div className="flex flex-col border-b border-zinc-800 shrink-0">
+              <div className="flex items-start justify-between gap-4 px-6 py-4">
+                <div className="min-w-0 flex items-center gap-3">
+                  <div className="min-w-0">
+                    <span className="text-xs font-medium text-sky-400">
+                      {breadcrumbs.map((b) => b.label).join(' / ')}
+                    </span>
+                    <h2 className="text-xl sm:text-2xl font-bold truncate">
+                      {selectedModel.displayName}
+                    </h2>
+                    {modelDetails?.description && (
+                      <p className="text-xs text-zinc-400 mt-0.5 line-clamp-1">
+                        {modelDetails.description}
+                      </p>
+                    )}
+                    {selectedModelFavoriteInfo?.comment && (
+                      <p
+                        onClick={(e) =>
+                          handleOpenFavoriteEditor(e, selectedModel.id)
+                        }
+                        className="text-xs text-amber-300 mt-1 cursor-pointer hover:underline"
+                      >
+                        ★ {selectedModelFavoriteInfo.comment}
+                      </p>
+                    )}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={(e) =>
+                      handleOpenFavoriteEditor(e, selectedModel.id)
+                    }
+                    title={
+                      isSelectedModelFavorite
+                        ? 'Modifier le commentaire ou retirer des favoris'
+                        : 'Ajouter ce modèle aux favoris avec un commentaire'
+                    }
+                    className={`p-2 rounded-xl border transition shrink-0 ${
+                      isSelectedModelFavorite
+                        ? 'text-amber-400 bg-amber-500/15 border-amber-500/40 hover:bg-amber-500/25'
+                        : 'text-zinc-400 bg-zinc-800 border-zinc-700 hover:text-amber-300'
+                    }`}
+                  >
+                    <Star
+                      className={`w-5 h-5 ${
+                        isSelectedModelFavorite ? 'fill-amber-400' : ''
+                      }`}
+                    />
+                  </button>
                 </div>
 
                 <button
-                  type="button"
-                  onClick={(e) =>
-                    toggleFavoriteItem(e, {
-                      id: selectedModel.id,
-                      name: selectedModel.displayName,
-                      parentName: '',
-                      coverImageId:
-                        modelDetails?.images?.[0]?.id || selectedModel.coverImageId,
-                      addedAt: getTodayISO(),
-                    })
-                  }
-                  title={
-                    isSelectedModelFavorite
-                      ? 'Retirer des favoris'
-                      : 'Ajouter ce modèle aux favoris'
-                  }
-                  className={`p-2 rounded-xl border transition shrink-0 ${
-                    isSelectedModelFavorite
-                      ? 'text-amber-400 bg-amber-500/15 border-amber-500/40 hover:bg-amber-500/25'
-                      : 'text-zinc-400 bg-zinc-800 border-zinc-700 hover:text-amber-300'
-                  }`}
+                  onClick={() => setSelectedModel(null)}
+                  className="p-2 bg-zinc-800 hover:bg-zinc-700 rounded-xl text-zinc-300 shrink-0"
                 >
-                  <Star
-                    className={`w-5 h-5 ${
-                      isSelectedModelFavorite ? 'fill-amber-400' : ''
-                    }`}
-                  />
+                  <X className="w-5 h-5" />
                 </button>
               </div>
 
-              <button
-                onClick={() => setSelectedModel(null)}
-                className="p-2 bg-zinc-800 hover:bg-zinc-700 rounded-xl text-zinc-300 shrink-0"
-              >
-                <X className="w-5 h-5" />
-              </button>
+              {/* Panneau d'édition Favori + Commentaire pour le modèle principal */}
+              {isEditingSelectedModelFav && (
+                <div className="px-6 py-2.5 bg-zinc-950/70 border-t border-amber-500/30 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+                  <div className="flex items-center gap-2 flex-1 min-w-0">
+                    <Star className="w-3.5 h-3.5 text-amber-400 fill-amber-400 shrink-0" />
+                    <input
+                      type="text"
+                      value={favCommentInput}
+                      onChange={(e) => setFavCommentInput(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          handleSaveFavorite(
+                            e as unknown as React.MouseEvent,
+                            {
+                              id: selectedModel.id,
+                              name: selectedModel.displayName,
+                              parentName: '',
+                              coverImageId:
+                                modelDetails?.images?.[0]?.id ||
+                                selectedModel.coverImageId,
+                            }
+                          );
+                        }
+                      }}
+                      placeholder="Commentaire favori pour ce modèle (optionnel)..."
+                      className="w-full bg-zinc-900 border border-zinc-700 rounded-lg px-2.5 py-1 text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-amber-400"
+                      autoFocus
+                    />
+                  </div>
+
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={(e) =>
+                        handleSaveFavorite(e, {
+                          id: selectedModel.id,
+                          name: selectedModel.displayName,
+                          parentName: '',
+                          coverImageId:
+                            modelDetails?.images?.[0]?.id ||
+                            selectedModel.coverImageId,
+                        })
+                      }
+                      className="px-3 py-1 bg-amber-400 hover:bg-amber-300 text-zinc-950 font-semibold rounded-lg transition"
+                    >
+                      {isSelectedModelFavorite
+                        ? 'Enregistrer'
+                        : 'Ajouter aux favoris'}
+                    </button>
+                    {isSelectedModelFavorite && (
+                      <button
+                        type="button"
+                        onClick={(e) =>
+                          handleRemoveFavorite(e, selectedModel.id)
+                        }
+                        className="px-2.5 py-1 bg-red-500/15 hover:bg-red-500/25 text-red-300 rounded-lg transition"
+                      >
+                        Retirer
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setFavEditorTargetId(null)}
+                      className="px-2 py-1 text-zinc-400 hover:text-zinc-200"
+                    >
+                      Annuler
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
 
             {loadingDetails || !modelDetails ? (
@@ -1146,10 +1417,10 @@ export default function VitrineClient({
                           {modelDetails.images.map((img) => (
                             <img
                               key={img.id}
-                              src={`/api/file/${img.id}`}
+                              src={`/api/file/${img.id}?thumb=1`}
                               alt={img.name}
                               onClick={() => setSelectedImgId(img.id)}
-                              className={`w-14 h-14 object-cover rounded-lg cursor-pointer border-2 transition shrink-0 ${
+                              className={`w-14 h-14 object-contain bg-zinc-950 rounded-lg cursor-pointer border-2 transition shrink-0 ${
                                 selectedImgId === img.id
                                   ? 'border-emerald-400'
                                   : 'border-transparent opacity-60 hover:opacity-100'

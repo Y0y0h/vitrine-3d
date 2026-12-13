@@ -1,74 +1,46 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { cookies } from 'next/headers';
-import {
-  getUserMetadata,
-  saveUserMetadata,
-  FavoriteItem,
-} from '@/lib/userData';
-
-async function checkAuth() {
-  const cookieStore = await cookies();
-  return cookieStore.get('vitrine_auth')?.value === 'authenticated';
-}
-
-export async function GET() {
-  if (!(await checkAuth())) {
-    return new NextResponse('Non autorisé', { status: 401 });
-  }
-  const data = await getUserMetadata();
-  return NextResponse.json(data);
-}
+import { updateUserMetadata } from '@/lib/userData';
 
 export async function POST(request: NextRequest) {
-  if (!(await checkAuth())) {
+  const cookieStore = await cookies();
+  const isAuthenticated =
+    cookieStore.get('vitrine_auth')?.value === 'authenticated';
+
+  if (!isAuthenticated) {
     return new NextResponse('Non autorisé', { status: 401 });
   }
 
   try {
     const body = await request.json();
-    const current = await getUserMetadata();
+    const { action } = body;
 
-    if (body.action === 'toggleFavorite') {
-      const item: FavoriteItem = body.item;
-      const exists = current.favorites.some((f) => f.id === item.id);
-      if (exists) {
-        current.favorites = current.favorites.filter((f) => f.id !== item.id);
-      } else {
-        current.favorites.unshift({
-          ...item,
-          addedAt: new Date().toISOString().split('T')[0],
-        });
-      }
-      await saveUserMetadata(current);
-      return NextResponse.json(current);
+    if (
+      action !== 'toggleFavorite' &&
+      action !== 'setFavorite' &&
+      action !== 'removeFavorite' &&
+      action !== 'setCheck' &&
+      action !== 'removeCheck'
+    ) {
+      return new NextResponse('Action invalide', { status: 400 });
     }
 
-    if (body.action === 'setCheck') {
-      const { id, name, date, ancestorIds } = body as {
-        id: string;
-        name: string;
-        date: string;
-        ancestorIds?: string[];
-      };
-      current.checked[id] = { id, name, date, ancestorIds };
-      await saveUserMetadata(current);
-      return NextResponse.json(current);
-    }
+    const updated = await updateUserMetadata({
+      action,
+      item: body.item,
+      id: body.id,
+      name: body.name,
+      date: body.date,
+      ancestorIds: Array.isArray(body.ancestorIds) ? body.ancestorIds : [],
+      comment: body.comment,
+    });
 
-    if (body.action === 'removeCheck') {
-      const { id } = body as { id: string };
-      delete current.checked[id];
-      await saveUserMetadata(current);
-      return NextResponse.json(current);
-    }
-
-    return new NextResponse('Action invalide', { status: 400 });
-  } catch (error: unknown) {
-    const err = error as { message?: string; response?: { data?: unknown } };
-    const detail = err?.response?.data
-      ? JSON.stringify(err.response.data)
-      : err?.message || String(error);
-    console.error('Erreur détaillée Google Drive:', detail);
-    return new NextResponse(`Erreur Google Drive : ${detail}`, { status: 500 });
+    return NextResponse.json(updated);
+  } catch (error) {
+    console.error('Erreur mise à jour _vitrine_data.json:', error);
+    return new NextResponse(
+      'Erreur lors de la sauvegarde sur Google Drive',
+      { status: 500 }
+    );
   }
 }

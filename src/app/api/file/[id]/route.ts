@@ -1,6 +1,16 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { cookies } from 'next/headers';
+import { google } from 'googleapis';
 import { drive } from '@/lib/drive';
+
+// Client d'authentification pour récupérer le token lors du téléchargement des miniatures Drive
+const thumbAuth = new google.auth.GoogleAuth({
+  credentials: {
+    client_email: process.env.GOOGLE_CLIENT_EMAIL,
+    private_key: process.env.GOOGLE_PRIVATE_KEY?.replace(/\\n/g, '\n'),
+  },
+  scopes: ['https://www.googleapis.com/auth/drive'],
+});
 
 export async function GET(
   request: NextRequest,
@@ -16,12 +26,13 @@ export async function GET(
 
   const { id } = await params;
   const forceDownload = request.nextUrl.searchParams.get('download') === '1';
+  const isThumb = request.nextUrl.searchParams.get('thumb') === '1';
 
   try {
-    // 1. Récupération des métadonnées du fichier (nom et type MIME)
+    // 1. Récupération des métadonnées (incluant thumbnailLink si miniature demandée)
     const meta = await drive.files.get({
       fileId: id,
-      fields: 'name, mimeType, size',
+      fields: isThumb ? 'name, mimeType, thumbnailLink' : 'name, mimeType, size',
       supportsAllDrives: true,
     });
 
@@ -32,7 +43,34 @@ export async function GET(
       mimeType = 'application/pdf';
     }
 
-    // 2. Récupération du flux binaire
+    // 2. Mode miniature légère Google Drive (~25 Ko au lieu de plusieurs Mo)
+    if (isThumb && !forceDownload && meta.data.thumbnailLink) {
+      const sizedThumbUrl = meta.data.thumbnailLink.replace(/=s\d+$/, '=s500');
+      const accessToken = await thumbAuth.getAccessToken();
+
+      const thumbRes = await fetch(sizedThumbUrl, {
+        headers: accessToken
+          ? { Authorization: `Bearer ${accessToken}` }
+          : undefined,
+      });
+
+      if (thumbRes.ok && thumbRes.body) {
+        const thumbHeaders = new Headers();
+        thumbHeaders.set(
+          'Content-Type',
+          thumbRes.headers.get('Content-Type') || 'image/webp'
+        );
+        thumbHeaders.set('Cache-Control', 'private, max-age=2592000, immutable');
+        thumbHeaders.set('Content-Disposition', 'inline');
+
+        return new NextResponse(thumbRes.body, {
+          status: 200,
+          headers: thumbHeaders,
+        });
+      }
+    }
+
+    // 3. Récupération du flux binaire complet (STL, PDF, image grand format ou téléchargement)
     const fileRes = await drive.files.get(
       { fileId: id, alt: 'media', supportsAllDrives: true },
       { responseType: 'stream' }
@@ -44,7 +82,11 @@ export async function GET(
       headers.set('Content-Length', meta.data.size);
     }
 
-    // Inline = ouverture dans Chrome (visionneuse PDF / image), Attachment = téléchargement
+    // Cache navigateur pendant 30 jours pour éviter de re-consommer du quota Vercel
+    if (!forceDownload) {
+      headers.set('Cache-Control', 'private, max-age=2592000, immutable');
+    }
+
     const dispositionType = forceDownload ? 'attachment' : 'inline';
     headers.set(
       'Content-Disposition',
