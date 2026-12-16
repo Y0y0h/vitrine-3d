@@ -1,6 +1,6 @@
 {
   "name": "vitrine-stl",
-  "version": "1.0.0",
+  "version": "1.0.2",
   "private": true,
   "main": "electron/main.js",
   "scripts": {
@@ -87,8 +87,9 @@
     "publish": [
       {
         "provider": "github",
-        "owner": "y0y0h13",
-        "repo": "vitrine-stl"
+        "owner": "y0y0h",
+        "repo": "vitrine-3d",
+        "releaseType": "release"
       }
     ]
   }
