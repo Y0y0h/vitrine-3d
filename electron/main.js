@@ -171,21 +171,25 @@ function setupAutoUpdater() {
     });
   });
 
-  ipcMain.handle('updater:check', async () => {
+ ipcMain.handle('updater:check', async () => {
     if (!app.isPackaged) {
       sendUpdateStatus({ status: 'not-available' });
       return;
     }
+    sendUpdateStatus({ status: 'checking' });
     try {
-      await autoUpdater.checkForUpdates();
+      const result = await autoUpdater.checkForUpdates();
+      if (!result || !result.updateInfo || result.updateInfo.version === app.getVersion()) {
+        sendUpdateStatus({ status: 'not-available' });
+      }
     } catch (err) {
       sendUpdateStatus({
         status: 'error',
-        message: err?.message || 'Échec de la vérification des mises à jour',
+        message: err?.message || 'Erreur lors de la vérification GitHub',
       });
     }
   });
-
+  
   ipcMain.handle('updater:download', async () => {
     if (app.isPackaged) {
       await autoUpdater.downloadUpdate();

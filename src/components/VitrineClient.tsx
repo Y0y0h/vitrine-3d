@@ -163,10 +163,10 @@ export default function VitrineClient({
         setAvailableVersion(payload.version || availableVersion);
       } else if (payload.status === 'not-available') {
         setUpdateStatus('up-to-date');
-        setTimeout(() => setUpdateStatus('idle'), 4000);
+        setTimeout(() => setUpdateStatus('idle'), 5000);
       } else if (payload.status === 'error') {
         setUpdateStatus('idle');
-        alert(`Erreur MàJ : ${payload.message || 'Impossible de contacter GitHub'}`);
+        alert(`Vérification MàJ : ${payload.message || 'Impossible de joindre GitHub'}`);
       }
     });
 
