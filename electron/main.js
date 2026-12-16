@@ -121,12 +121,21 @@ function setupAutoUpdater() {
 
   if (!autoUpdater) {
     ipcMain.handle('updater:check', () => {
-      sendUpdateStatus({ status: 'not-available' });
+      sendUpdateStatus({
+        status: 'error',
+        message: 'Module electron-updater introuvable dans le build.',
+      });
     });
     ipcMain.handle('updater:download', () => {});
     ipcMain.handle('updater:install', () => {});
     return;
   }
+
+  autoUpdater.setFeedURL({
+    provider: 'github',
+    owner: 'Y0y0h',
+    repo: 'vitrine-3d',
+  });
 
   autoUpdater.autoDownload = false;
   autoUpdater.autoInstallOnAppQuit = true;
@@ -156,7 +165,10 @@ function setupAutoUpdater() {
 
   autoUpdater.on('error', (err) => {
     console.error('Erreur autoUpdater:', err);
-    sendUpdateStatus({ status: 'error', message: err?.message || 'Erreur MàJ' });
+    sendUpdateStatus({
+      status: 'error',
+      message: err?.message || 'Erreur inconnue lors de la vérification',
+    });
   });
 
   ipcMain.handle('updater:check', async () => {
@@ -166,8 +178,11 @@ function setupAutoUpdater() {
     }
     try {
       await autoUpdater.checkForUpdates();
-    } catch {
-      sendUpdateStatus({ status: 'error' });
+    } catch (err) {
+      sendUpdateStatus({
+        status: 'error',
+        message: err?.message || 'Échec de la vérification des mises à jour',
+      });
     }
   });
 

@@ -166,6 +166,7 @@ export default function VitrineClient({
         setTimeout(() => setUpdateStatus('idle'), 4000);
       } else if (payload.status === 'error') {
         setUpdateStatus('idle');
+        alert(`Erreur MàJ : ${payload.message || 'Impossible de contacter GitHub'}`);
       }
     });
 
