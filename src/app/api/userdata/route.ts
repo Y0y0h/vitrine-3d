@@ -1,16 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { cookies } from 'next/headers';
 import { updateUserMetadata } from '@/lib/userData';
 
 export async function POST(request: NextRequest) {
-  const cookieStore = await cookies();
-  const isAuthenticated =
-    cookieStore.get('vitrine_auth')?.value === 'authenticated';
-
-  if (!isAuthenticated) {
-    return new NextResponse('Non autorisé', { status: 401 });
-  }
-
   try {
     const body = await request.json();
     const { action } = body;

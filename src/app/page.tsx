@@ -1,33 +1,44 @@
-import { cookies } from 'next/headers';
-import { getCachedFolderChildren, BrowseEntry } from '@/lib/drive';
-import { getUserMetadata, UserMetadata } from '@/lib/userData';
+import { getCachedFolderChildren } from '@/lib/drive';
+import { getUserMetadata } from '@/lib/userData';
+import { isDriveConfigured } from '@/lib/localConfig';
 import VitrineClient from '@/components/VitrineClient';
 
+export const dynamic = 'force-dynamic';
+
 export default async function HomePage() {
-  const cookieStore = await cookies();
-  const isAuthenticated = cookieStore.get('vitrine_auth')?.value === 'authenticated';
+  const configured = isDriveConfigured();
 
-  let rootEntries: BrowseEntry[] = [];
-  let initialUserData: UserMetadata = { favorites: [], checked: {} };
-
-  if (isAuthenticated) {
-    try {
-      const [rootData, userData] = await Promise.all([
-        getCachedFolderChildren(),
-        getUserMetadata(),
-      ]);
-      rootEntries = rootData.entries;
-      initialUserData = userData;
-    } catch (error) {
-      console.error('Erreur chargement initial:', error);
-    }
+  if (!configured) {
+    return (
+      <VitrineClient
+        isConfigured={false}
+        initialEntries={[]}
+        initialUserData={{ favorites: [], checked: {} }}
+      />
+    );
   }
 
-  return (
-    <VitrineClient
-      isAuthenticated={isAuthenticated}
-      initialEntries={rootEntries}
-      initialUserData={initialUserData}
-    />
-  );
+  try {
+    const [rootData, userData] = await Promise.all([
+      getCachedFolderChildren(),
+      getUserMetadata(),
+    ]);
+
+    return (
+      <VitrineClient
+        isConfigured={true}
+        initialEntries={rootData.entries}
+        initialUserData={userData}
+      />
+    );
+  } catch (error) {
+    console.error('Erreur chargement initial HomePage:', error);
+    return (
+      <VitrineClient
+        isConfigured={false}
+        initialEntries={[]}
+        initialUserData={{ favorites: [], checked: {} }}
+      />
+    );
+  }
 }

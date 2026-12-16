@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import {
   BrowseEntry,
   FolderBrowseResult,
@@ -16,7 +16,6 @@ import {
   Image as ImageIcon,
   Download,
   X,
-  Lock,
   Layers,
   FolderOpen,
   Eye,
@@ -31,7 +30,37 @@ import {
   Calendar,
   FileText,
   MessageSquare,
+  Settings,
+  Upload,
+  ArrowDownCircle,
+  Check,
 } from 'lucide-react';
+
+// Déclaration du pont Electron exposé par preload.js
+declare global {
+  interface Window {
+    electronApp?: {
+      getVersion: () => Promise<string>;
+      checkForUpdates: () => Promise<void>;
+      downloadUpdate: () => Promise<void>;
+      installUpdate: () => Promise<void>;
+      onUpdateStatus: (
+        callback: (payload: {
+          status:
+            | 'checking'
+            | 'available'
+            | 'not-available'
+            | 'downloading'
+            | 'downloaded'
+            | 'error';
+          version?: string;
+          percent?: number;
+          message?: string;
+        }) => void
+      ) => () => void;
+    };
+  }
+}
 
 function findFirstStl(nodes: FolderNode[]): DriveItem | undefined {
   for (const node of nodes) {
@@ -48,20 +77,36 @@ interface BreadcrumbItem {
   label: string;
 }
 
-const ITEMS_PER_PAGE = 24;
+const ITEMS_PER_PAGE = 48;
 
 export default function VitrineClient({
-  isAuthenticated,
+  isConfigured,
   initialEntries,
   initialUserData,
 }: {
-  isAuthenticated: boolean;
+  isConfigured: boolean;
   initialEntries: BrowseEntry[];
   initialUserData: UserMetadata;
 }) {
-  const [auth] = useState(isAuthenticated);
-  const [password, setPassword] = useState('');
-  const [authError, setAuthError] = useState('');
+  const [configured, setConfigured] = useState(isConfigured);
+  const [showSettingsModal, setShowSettingsModal] = useState(!isConfigured);
+
+  // Formulaire de configuration Google Drive (config.json local + Import/Export)
+  const [cfgClientEmail, setCfgClientEmail] = useState('');
+  const [cfgPrivateKey, setCfgPrivateKey] = useState('');
+  const [cfgFolderId, setCfgFolderId] = useState('');
+  const [savingConfig, setSavingConfig] = useState(false);
+  const [configMessage, setConfigMessage] = useState('');
+  const importFileInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Gestion des mises à jour automatiques (Electron + GitHub Releases)
+  const [appVersion, setAppVersion] = useState<string>('');
+  const [updateStatus, setUpdateStatus] = useState<
+    'idle' | 'checking' | 'available' | 'downloading' | 'downloaded' | 'up-to-date'
+  >('idle');
+  const [availableVersion, setAvailableVersion] = useState<string>('');
+  const [downloadPercent, setDownloadPercent] = useState<number>(0);
+
   const [search, setSearch] = useState('');
   const [visibleCount, setVisibleCount] = useState<number>(ITEMS_PER_PAGE);
   const [refreshing, setRefreshing] = useState(false);
@@ -98,6 +143,119 @@ export default function VitrineClient({
   const [selectedImgId, setSelectedImgId] = useState<string>('');
   const [openFolders, setOpenFolders] = useState<Record<string, boolean>>({});
 
+  // Écoute des événements de mise à jour Electron
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.electronApp) return;
+
+    window.electronApp.getVersion().then(setAppVersion).catch(() => {});
+
+    const unsubscribe = window.electronApp.onUpdateStatus((payload) => {
+      if (payload.status === 'checking') {
+        setUpdateStatus('checking');
+      } else if (payload.status === 'available') {
+        setUpdateStatus('available');
+        setAvailableVersion(payload.version || '');
+      } else if (payload.status === 'downloading') {
+        setUpdateStatus('downloading');
+        setDownloadPercent(Math.round(payload.percent || 0));
+      } else if (payload.status === 'downloaded') {
+        setUpdateStatus('downloaded');
+        setAvailableVersion(payload.version || availableVersion);
+      } else if (payload.status === 'not-available') {
+        setUpdateStatus('up-to-date');
+        setTimeout(() => setUpdateStatus('idle'), 4000);
+      } else if (payload.status === 'error') {
+        setUpdateStatus('idle');
+      }
+    });
+
+    return unsubscribe;
+  }, [availableVersion]);
+
+  // Charger les valeurs actuelles quand on ouvre la fenêtre des paramètres
+  const openSettingsModal = async () => {
+    setConfigMessage('');
+    setShowSettingsModal(true);
+    try {
+      const res = await fetch('/api/config');
+      if (res.ok) {
+        const data = await res.json();
+        setCfgClientEmail(data.clientEmail || '');
+        setCfgPrivateKey(data.privateKey || '');
+        setCfgFolderId(data.folderId || '');
+      }
+    } catch {
+      // ignorer
+    }
+  };
+
+  const handleSaveConfig = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingConfig(true);
+    setConfigMessage('');
+    try {
+      const res = await fetch('/api/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          clientEmail: cfgClientEmail,
+          privateKey: cfgPrivateKey,
+          folderId: cfgFolderId,
+        }),
+      });
+      if (res.ok) {
+        setConfigured(true);
+        window.location.reload();
+      } else {
+        const txt = await res.text();
+        setConfigMessage(txt || 'Erreur lors de la sauvegarde.');
+      }
+    } finally {
+      setSavingConfig(false);
+    }
+  };
+
+  // Exporter config.json pour le copier sur un autre ordinateur
+  const handleExportConfig = () => {
+    const payload = JSON.stringify(
+      {
+        clientEmail: cfgClientEmail.trim(),
+        privateKey: cfgPrivateKey.replace(/\\n/g, '\n').trim(),
+        folderId: cfgFolderId.trim(),
+      },
+      null,
+      2
+    );
+    const blob = new Blob([payload], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'vitrine-stl-config.json';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  };
+
+  // Importer un fichier vitrine-stl-config.json depuis un autre PC
+  const handleImportConfigFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = (event) => {
+      try {
+        const parsed = JSON.parse(String(event.target?.result || '{}'));
+        if (parsed.clientEmail) setCfgClientEmail(parsed.clientEmail);
+        if (parsed.privateKey) setCfgPrivateKey(parsed.privateKey);
+        if (parsed.folderId) setCfgFolderId(parsed.folderId);
+        setConfigMessage('Fichier importé ! Clique sur « Enregistrer et connecter ».');
+      } catch {
+        setConfigMessage('Fichier JSON invalide.');
+      }
+    };
+    reader.readAsText(file);
+  };
+
   const getTodayISO = () => new Date().toISOString().split('T')[0];
 
   const formatDisplayDate = (isoDate: string) => {
@@ -105,7 +263,6 @@ export default function VitrineClient({
     return y && m && d ? `${d}/${m}/${y}` : isoDate;
   };
 
-  // Compte combien d'éléments checkés se trouvent dans un dossier (lui-même ou n'importe quel sous-niveau)
   const getCheckedCountForFolder = (folderId: string): number => {
     const allChecked = Object.values(userData.checked);
     if (folderId === 'favorites') {
@@ -124,28 +281,12 @@ export default function VitrineClient({
     ).length;
   };
 
-  const handleLogin = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setAuthError('');
-    const res = await fetch('/api/auth', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ password }),
-    });
-    if (res.ok) {
-      window.location.reload();
-    } else {
-      setAuthError('Mot de passe incorrect.');
-    }
-  };
-
   const handleRefreshDrive = async () => {
     setRefreshing(true);
     await fetch('/api/model/refresh');
     window.location.reload();
   };
 
-  // Ouvre le panneau d'édition/ajout d'un Favori avec commentaire
   const handleOpenFavoriteEditor = (e: React.MouseEvent, targetId: string) => {
     e.stopPropagation();
     setDatePickerNodeId(null);
@@ -158,7 +299,6 @@ export default function VitrineClient({
     setFavEditorTargetId(targetId);
   };
 
-  // Enregistre (ou met à jour) un Favori + son commentaire
   const handleSaveFavorite = async (
     e: React.MouseEvent,
     baseItem: Omit<FavoriteItem, 'addedAt' | 'comment'>
@@ -203,7 +343,6 @@ export default function VitrineClient({
     }
   };
 
-  // Retire un élément des Favoris
   const handleRemoveFavorite = async (e: React.MouseEvent, targetId: string) => {
     e.stopPropagation();
     const previousData = userData;
@@ -244,7 +383,6 @@ export default function VitrineClient({
     setDatePickerNodeId(node.id);
   };
 
-  // Validation Check INSTANTANÉE (date + commentaire + lignée des parents)
   const handleSaveCheckDate = async (
     e: React.MouseEvent,
     node: FolderNode,
@@ -332,7 +470,6 @@ export default function VitrineClient({
     }
   };
 
-  // Télécharge séquentiellement tous les fichiers d'un sous-dossier terminal
   const handleDownloadFolderFiles = async (
     e: React.MouseEvent,
     node: FolderNode
@@ -356,45 +493,6 @@ export default function VitrineClient({
       setDownloadingFolderId(null);
     }
   };
-
-  if (!auth) {
-    return (
-      <div className="min-h-screen bg-zinc-950 text-zinc-100 flex items-center justify-center p-4">
-        <form
-          onSubmit={handleLogin}
-          className="w-full max-w-sm bg-zinc-900 border border-zinc-800 rounded-2xl p-6 shadow-xl space-y-4"
-        >
-          <div className="flex items-center gap-3">
-            <div className="p-2.5 bg-sky-500/10 rounded-xl text-sky-400">
-              <Lock className="w-6 h-6" />
-            </div>
-            <div>
-              <h1 className="text-lg font-semibold">Vitrine 3D & Archives</h1>
-              <p className="text-xs text-zinc-400">Accès privé protégé</p>
-            </div>
-          </div>
-
-          <input
-            type="password"
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            placeholder="Mot de passe du site..."
-            className="w-full px-3.5 py-2.5 bg-zinc-950 border border-zinc-700 rounded-xl text-sm focus:outline-none focus:border-sky-500"
-            required
-          />
-
-          {authError && <p className="text-xs text-red-400">{authError}</p>}
-
-          <button
-            type="submit"
-            className="w-full py-2.5 bg-sky-500 hover:bg-sky-400 text-zinc-950 font-semibold rounded-xl text-sm transition"
-          >
-            Entrer
-          </button>
-        </form>
-      </div>
-    );
-  }
 
   const getFavoriteEntries = (): BrowseEntry[] =>
     userData.favorites.map((fav) => ({
@@ -619,7 +717,6 @@ export default function VitrineClient({
               )}
             </div>
 
-            {/* Affichage discret des commentaires Favori et/ou Check s'ils existent */}
             {(favoriteInfo?.comment || checkedInfo?.comment) && (
               <div className="pl-6 flex flex-wrap items-center gap-1.5 text-[11px]">
                 {favoriteInfo?.comment && (
@@ -681,7 +778,6 @@ export default function VitrineClient({
               </div>
             )}
 
-            {/* Bouton Tout télécharger (uniquement sur les sous-dossiers de dernier niveau) */}
             {isLeafFolder && (
               <button
                 type="button"
@@ -699,7 +795,6 @@ export default function VitrineClient({
               </button>
             )}
 
-            {/* Bouton Étoile Favori (ouvre l'éditeur de commentaire favori) */}
             <button
               type="button"
               onClick={(e) => handleOpenFavoriteEditor(e, node.id)}
@@ -717,7 +812,6 @@ export default function VitrineClient({
               <Star className={`w-4 h-4 ${isFavorite ? 'fill-amber-400' : ''}`} />
             </button>
 
-            {/* Bouton Check + Date + Commentaire */}
             <button
               type="button"
               onClick={(e) => handleOpenCheckPicker(e, node)}
@@ -745,7 +839,6 @@ export default function VitrineClient({
           </div>
         </div>
 
-        {/* Panneau Favori : Commentaire + Valider / Retirer */}
         {isEditingFavorite && (
           <div
             onClick={(e) => e.stopPropagation()}
@@ -810,7 +903,6 @@ export default function VitrineClient({
           </div>
         )}
 
-        {/* Panneau Check : Date + Commentaire + Valider / Décocher */}
         {isPickingDate && (
           <div
             onClick={(e) => e.stopPropagation()}
@@ -927,7 +1019,7 @@ export default function VitrineClient({
                             href={`/api/file/${file.id}`}
                             target="_blank"
                             rel="noopener noreferrer"
-                            title="Ouvrir le PDF dans la visionneuse du navigateur"
+                            title="Ouvrir le PDF dans la visionneuse"
                             className="flex items-center gap-1 px-2.5 py-1.5 bg-zinc-800 hover:bg-rose-500 hover:text-zinc-950 text-rose-300 rounded-lg text-xs font-medium transition"
                           >
                             <FileText className="w-3.5 h-3.5" />
@@ -962,9 +1054,9 @@ export default function VitrineClient({
 
   return (
     <div className="min-h-screen bg-zinc-950 text-zinc-100">
-      {/* Barre supérieure */}
+      {/* Barre supérieure pleine largeur */}
       <header className="sticky top-0 z-10 bg-zinc-950/85 backdrop-blur border-b border-zinc-800">
-        <div className="max-w-6xl mx-auto px-4 py-4 space-y-3">
+        <div className="w-full px-4 sm:px-8 py-4 space-y-3">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div
               onClick={() => navigateToFolder('root', 'Accueil')}
@@ -972,10 +1064,15 @@ export default function VitrineClient({
             >
               <Layers className="w-6 h-6 text-sky-400" />
               <h1 className="text-xl font-bold tracking-tight">Ma Vitrine STL & Images</h1>
+              {appVersion && (
+                <span className="text-[11px] font-mono text-zinc-500 bg-zinc-900 border border-zinc-800 px-2 py-0.5 rounded-full">
+                  v{appVersion}
+                </span>
+              )}
             </div>
 
             <div className="flex items-center gap-2 w-full sm:w-auto">
-              <div className="relative flex-1 sm:w-64">
+              <div className="relative flex-1 sm:w-72">
                 <Search className="w-4 h-4 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2" />
                 <input
                   type="text"
@@ -989,14 +1086,73 @@ export default function VitrineClient({
                 />
               </div>
 
+              {/* Bouton Mise à jour GitHub (Electron) */}
+              {typeof window !== 'undefined' && window.electronApp && (
+                <>
+                  {updateStatus === 'available' && (
+                    <button
+                      onClick={() => window.electronApp?.downloadUpdate()}
+                      className="flex items-center gap-1.5 px-3 py-2 bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-semibold rounded-xl text-xs transition shrink-0 animate-pulse"
+                    >
+                      <ArrowDownCircle className="w-4 h-4" />
+                      Update v{availableVersion} dispo !
+                    </button>
+                  )}
+                  {updateStatus === 'downloading' && (
+                    <span className="flex items-center gap-1.5 px-3 py-2 bg-sky-500/20 border border-sky-500/40 text-sky-300 rounded-xl text-xs font-medium shrink-0">
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      MàJ {downloadPercent}%
+                    </span>
+                  )}
+                  {updateStatus === 'downloaded' && (
+                    <button
+                      onClick={() => window.electronApp?.installUpdate()}
+                      className="flex items-center gap-1.5 px-3 py-2 bg-amber-400 hover:bg-amber-300 text-zinc-950 font-bold rounded-xl text-xs transition shrink-0"
+                    >
+                      <RefreshCw className="w-4 h-4" />
+                      Installer v{availableVersion}
+                    </button>
+                  )}
+                  {(updateStatus === 'idle' ||
+                    updateStatus === 'checking' ||
+                    updateStatus === 'up-to-date') && (
+                    <button
+                      onClick={() => window.electronApp?.checkForUpdates()}
+                      disabled={updateStatus === 'checking'}
+                      title="Vérifier les mises à jour sur GitHub"
+                      className="flex items-center gap-1.5 px-3 py-2 bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 rounded-xl text-xs text-zinc-300 transition shrink-0"
+                    >
+                      {updateStatus === 'checking' ? (
+                        <Loader2 className="w-4 h-4 animate-spin text-sky-400" />
+                      ) : updateStatus === 'up-to-date' ? (
+                        <Check className="w-4 h-4 text-emerald-400" />
+                      ) : (
+                        <ArrowDownCircle className="w-4 h-4 text-zinc-400" />
+                      )}
+                      <span className="hidden lg:inline">
+                        {updateStatus === 'up-to-date' ? 'À jour' : 'MàJ'}
+                      </span>
+                    </button>
+                  )}
+                </>
+              )}
+
               <button
                 onClick={handleRefreshDrive}
                 disabled={refreshing}
-                title="Synchroniser les nouveaux dossiers Google Drive"
+                title="Resynchroniser les dossiers Google Drive"
                 className="flex items-center gap-1.5 px-3 py-2 bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 rounded-xl text-xs text-zinc-300 transition shrink-0"
               >
                 <RefreshCw className={`w-4 h-4 ${refreshing ? 'animate-spin text-sky-400' : ''}`} />
                 <span className="hidden md:inline">Actualiser</span>
+              </button>
+
+              <button
+                onClick={openSettingsModal}
+                title="Paramètres Google Drive & Export/Import multi-PC"
+                className="p-2 bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 rounded-xl text-zinc-300 transition shrink-0"
+              >
+                <Settings className="w-4 h-4" />
               </button>
             </div>
           </div>
@@ -1080,22 +1236,34 @@ export default function VitrineClient({
         </div>
       </header>
 
-      {/* Grille principale */}
-      <main className="max-w-6xl mx-auto px-4 py-8 space-y-8">
+      {/* Grille principale pleine largeur */}
+      <main className="w-full px-4 sm:px-8 py-8 space-y-8">
         {loadingFolder ? (
           <div className="py-24 flex flex-col items-center justify-center gap-3 text-zinc-400">
             <Loader2 className="w-8 h-8 animate-spin text-sky-400" />
             <span className="text-sm">Ouverture du dossier...</span>
           </div>
         ) : displayedEntries.length === 0 ? (
-          <div className="text-center py-20 text-zinc-500">
-            {isInFavoritesView
-              ? 'Aucun sous-dossier en favori pour le moment. Clique sur l’étoile ☆ à côté d’un sous-dossier pour l’ajouter ici.'
-              : 'Aucun dossier trouvé à cet emplacement.'}
+          <div className="text-center py-20 text-zinc-500 space-y-3">
+            <p>
+              {!configured
+                ? 'Configure ta connexion Google Drive pour afficher ta bibliothèque 3D.'
+                : isInFavoritesView
+                ? 'Aucun sous-dossier en favori pour le moment.'
+                : 'Aucun dossier trouvé à cet emplacement.'}
+            </p>
+            {!configured && (
+              <button
+                onClick={openSettingsModal}
+                className="px-4 py-2 bg-sky-500 hover:bg-sky-400 text-zinc-950 font-semibold rounded-xl text-sm transition"
+              >
+                Configurer Google Drive
+              </button>
+            )}
           </div>
         ) : (
           <>
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5 min-[2200px]:grid-cols-6 gap-6">
               {displayedEntries.map((entry) => {
                 const isFavFolder = entry.id === 'favorites';
                 const favoriteEntry = userData.favorites.find(
@@ -1169,7 +1337,6 @@ export default function VitrineClient({
                       )}
                     </div>
 
-                    {/* Pied de carte : Titre + Commentaire favori/check + Compteur rond vert */}
                     <div className="p-4 flex flex-col gap-2">
                       <div className="flex items-center justify-between gap-2">
                         <h2
@@ -1230,10 +1397,123 @@ export default function VitrineClient({
         )}
       </main>
 
-      {/* Modale de détail à 2 colonnes */}
+      {/* MODALE PARAMÈTRES GOOGLE DRIVE & EXPORT/IMPORT MULTI-PC */}
+      {showSettingsModal && (
+        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-zinc-900 border border-zinc-700 rounded-2xl max-w-lg w-full p-6 shadow-2xl space-y-5">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2.5">
+                <Settings className="w-5 h-5 text-sky-400" />
+                <h2 className="text-lg font-bold">Configuration Google Drive locale</h2>
+              </div>
+              {configured && (
+                <button
+                  onClick={() => setShowSettingsModal(false)}
+                  className="p-1.5 bg-zinc-800 hover:bg-zinc-700 rounded-lg text-zinc-300"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              )}
+            </div>
+
+            <p className="text-xs text-zinc-400 leading-relaxed">
+              Ces identifiants sont stockés uniquement en local sur cet ordinateur. Pour installer l&apos;application sur un autre PC sans ressaisir tes clés, utilise le bouton <strong>Exporter</strong> puis <strong>Importer</strong>.
+            </p>
+
+            {/* Boutons Import / Export JSON */}
+            <div className="flex items-center gap-2">
+              <input
+                ref={importFileInputRef}
+                type="file"
+                accept=".json,application/json"
+                onChange={handleImportConfigFile}
+                className="hidden"
+              />
+              <button
+                type="button"
+                onClick={() => importFileInputRef.current?.click()}
+                className="flex-1 flex items-center justify-center gap-1.5 py-2 px-3 bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 rounded-xl text-xs font-medium text-zinc-200 transition"
+              >
+                <Upload className="w-3.5 h-3.5 text-sky-400" />
+                Importer config (.json)
+              </button>
+
+              <button
+                type="button"
+                disabled={!cfgClientEmail || !cfgPrivateKey || !cfgFolderId}
+                onClick={handleExportConfig}
+                className="flex-1 flex items-center justify-center gap-1.5 py-2 px-3 bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 rounded-xl text-xs font-medium text-zinc-200 transition disabled:opacity-40"
+              >
+                <Download className="w-3.5 h-3.5 text-emerald-400" />
+                Exporter config (.json)
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveConfig} className="space-y-3">
+              <div>
+                <label className="block text-xs font-medium text-zinc-300 mb-1">
+                  Google Client Email (Compte de service)
+                </label>
+                <input
+                  type="email"
+                  required
+                  value={cfgClientEmail}
+                  onChange={(e) => setCfgClientEmail(e.target.value)}
+                  placeholder="...@...iam.gserviceaccount.com"
+                  className="w-full px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-xl text-xs focus:outline-none focus:border-sky-500"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-zinc-300 mb-1">
+                  ID du dossier racine Google Drive
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={cfgFolderId}
+                  onChange={(e) => setCfgFolderId(e.target.value)}
+                  placeholder="1AbCdEfGhIjKlMnOpQrStUvWxYz..."
+                  className="w-full px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-xl text-xs focus:outline-none focus:border-sky-500"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-zinc-300 mb-1">
+                  Google Private Key
+                </label>
+                <textarea
+                  required
+                  rows={4}
+                  value={cfgPrivateKey}
+                  onChange={(e) => setCfgPrivateKey(e.target.value)}
+                  placeholder="-----BEGIN PRIVATE KEY-----..."
+                  className="w-full px-3 py-2 bg-zinc-950 border border-zinc-700 rounded-xl text-xs font-mono focus:outline-none focus:border-sky-500"
+                />
+              </div>
+
+              {configMessage && (
+                <p className="text-xs text-amber-300">{configMessage}</p>
+              )}
+
+              <button
+                type="submit"
+                disabled={savingConfig}
+                className="w-full py-2.5 bg-sky-500 hover:bg-sky-400 text-zinc-950 font-semibold rounded-xl text-sm transition disabled:opacity-50"
+              >
+                {savingConfig
+                  ? 'Connexion en cours...'
+                  : 'Enregistrer et connecter'}
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modale de détail à 2 colonnes (pleine largeur) */}
       {selectedModel && (
         <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-2 sm:p-4">
-          <div className="bg-zinc-900 border border-zinc-700 rounded-2xl max-w-6xl w-full h-[92vh] flex flex-col overflow-hidden shadow-2xl">
+          <div className="bg-zinc-900 border border-zinc-700 rounded-2xl w-[96vw] h-[94vh] flex flex-col overflow-hidden shadow-2xl">
             <div className="flex flex-col border-b border-zinc-800 shrink-0">
               <div className="flex items-start justify-between gap-4 px-6 py-4">
                 <div className="min-w-0 flex items-center gap-3">
@@ -1293,7 +1573,6 @@ export default function VitrineClient({
                 </button>
               </div>
 
-              {/* Panneau d'édition Favori + Commentaire pour le modèle principal */}
               {isEditingSelectedModelFav && (
                 <div className="px-6 py-2.5 bg-zinc-950/70 border-t border-amber-500/30 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
                   <div className="flex items-center gap-2 flex-1 min-w-0">

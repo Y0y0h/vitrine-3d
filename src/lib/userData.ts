@@ -1,4 +1,5 @@
-import { drive } from './drive';
+import { getDriveClient } from './drive';
+import { getDriveConfig, isDriveConfigured } from './localConfig';
 
 export interface FavoriteItem {
   id: string;
@@ -30,9 +31,11 @@ const DEFAULT_DATA: UserMetadata = {
 };
 
 async function findDataFileId(): Promise<string | null> {
-  const rootId = process.env.GOOGLE_DRIVE_FOLDER_ID;
+  if (!isDriveConfigured()) return null;
+  const rootId = getDriveConfig().folderId;
   if (!rootId) return null;
 
+  const drive = getDriveClient();
   const res = await drive.files.list({
     q: `'${rootId}' in parents and name = '${DATA_FILENAME}' and trashed = false`,
     fields: 'files(id)',
@@ -49,6 +52,7 @@ export async function getUserMetadata(): Promise<UserMetadata> {
     const fileId = await findDataFileId();
     if (!fileId) return { ...DEFAULT_DATA };
 
+    const drive = getDriveClient();
     const res = await drive.files.get(
       { fileId, alt: 'media', supportsAllDrives: true },
       { responseType: 'json' }
@@ -69,11 +73,12 @@ export async function getUserMetadata(): Promise<UserMetadata> {
 }
 
 export async function saveUserMetadata(data: UserMetadata): Promise<void> {
-  const rootId = process.env.GOOGLE_DRIVE_FOLDER_ID;
+  const rootId = getDriveConfig().folderId;
   if (!rootId) {
     throw new Error('GOOGLE_DRIVE_FOLDER_ID manquant');
   }
 
+  const drive = getDriveClient();
   const content = JSON.stringify(data, null, 2);
   const existingId = await findDataFileId();
 

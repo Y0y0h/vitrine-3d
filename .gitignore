@@ -42,3 +42,6 @@ next-env.d.ts
 
 #autre
 .env.local
+dist-installer
+
+dist-installer

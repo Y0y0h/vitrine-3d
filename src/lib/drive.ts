@@ -1,17 +1,36 @@
 import { google, drive_v3 } from 'googleapis';
-import { unstable_cache } from 'next/cache';
+import {
+  getDriveConfig,
+  isDriveConfigured,
+  readJsonCache,
+  writeJsonCache,
+} from './localConfig';
 
 const SCOPES = ['https://www.googleapis.com/auth/drive'];
 
-const auth = new google.auth.GoogleAuth({
-  credentials: {
-    client_email: process.env.GOOGLE_CLIENT_EMAIL,
-    private_key: process.env.GOOGLE_PRIVATE_KEY?.replace(/\\n/g, '\n'),
-  },
-  scopes: SCOPES,
-});
+export function getDriveClient(): drive_v3.Drive {
+  const cfg = getDriveConfig();
+  const auth = new google.auth.GoogleAuth({
+    credentials: {
+      client_email: cfg.clientEmail,
+      private_key: cfg.privateKey,
+    },
+    scopes: SCOPES,
+  });
+  return google.drive({ version: 'v3', auth });
+}
 
-export const drive = google.drive({ version: 'v3', auth });
+export async function getDriveAccessToken(): Promise<string | null | undefined> {
+  const cfg = getDriveConfig();
+  const auth = new google.auth.GoogleAuth({
+    credentials: {
+      client_email: cfg.clientEmail,
+      private_key: cfg.privateKey,
+    },
+    scopes: SCOPES,
+  });
+  return auth.getAccessToken();
+}
 
 export interface DriveItem {
   id: string;
@@ -86,7 +105,10 @@ function parseFolderName(rawName: string): {
   return { displayName: displayName || rawName, isCategory };
 }
 
-async function listAllChildren(folderId: string) {
+async function listAllChildren(
+  drive: drive_v3.Drive,
+  folderId: string
+): Promise<drive_v3.Schema$File[]> {
   const allFiles: drive_v3.Schema$File[] = [];
   let pageToken: string | undefined = undefined;
 
@@ -112,8 +134,11 @@ async function listAllChildren(folderId: string) {
 }
 
 // Recherche une image de couverture (directe ou au premier sous-niveau)
-async function findCoverImage(folderId: string): Promise<string | undefined> {
-  const children = await listAllChildren(folderId);
+async function findCoverImage(
+  drive: drive_v3.Drive,
+  folderId: string
+): Promise<string | undefined> {
+  const children = await listAllChildren(drive, folderId);
 
   const directImg = children.find(
     (f) =>
@@ -129,7 +154,7 @@ async function findCoverImage(folderId: string): Promise<string | undefined> {
     );
 
   for (const sub of subFolders.slice(0, 4)) {
-    const subChildren = await listAllChildren(sub.id!);
+    const subChildren = await listAllChildren(drive, sub.id!);
     const subImg = subChildren.find(
       (f) =>
         f.mimeType !== 'application/vnd.google-apps.folder' &&
@@ -141,9 +166,16 @@ async function findCoverImage(folderId: string): Promise<string | undefined> {
   return undefined;
 }
 
-// Charge le contenu d'un dossier de navigation (rubriques + modèles 3D)
+// Charge le contenu d'un dossier de navigation (avec cache disque persistant)
 async function fetchFolderEntries(folderId: string): Promise<FolderBrowseResult> {
-  const children = await listAllChildren(folderId);
+  const cacheKey = `browse_${folderId}`;
+  const cached = readJsonCache<FolderBrowseResult>(cacheKey);
+  if (cached) {
+    return cached;
+  }
+
+  const drive = getDriveClient();
+  const children = await listAllChildren(drive, folderId);
 
   const folders = children
     .filter((f) => f.mimeType === 'application/vnd.google-apps.folder')
@@ -155,7 +187,7 @@ async function fetchFolderEntries(folderId: string): Promise<FolderBrowseResult>
     folders.map(async (folder) => {
       const rawName = folder.name!;
       const { displayName, isCategory } = parseFolderName(rawName);
-      const coverImageId = await findCoverImage(folder.id!);
+      const coverImageId = await findCoverImage(drive, folder.id!);
 
       return {
         id: folder.id!,
@@ -167,7 +199,6 @@ async function fetchFolderEntries(folderId: string): Promise<FolderBrowseResult>
     })
   );
 
-  // Rubriques en premier, puis modèles 3D, triés naturellement
   entries.sort((a, b) => {
     if (a.isCategory !== b.isCategory) {
       return a.isCategory ? -1 : 1;
@@ -175,32 +206,19 @@ async function fetchFolderEntries(folderId: string): Promise<FolderBrowseResult>
     return a.rawName.localeCompare(b.rawName, 'fr', { numeric: true });
   });
 
-  return { folderId, entries };
+  const result: FolderBrowseResult = { folderId, entries };
+  writeJsonCache(cacheKey, result);
+  return result;
 }
-
-export const getBrowseFolder = unstable_cache(
-  async (folderId: string): Promise<FolderBrowseResult> => {
-    return fetchFolderEntries(folderId);
-  },
-  ['vitrine-browse-folder'],
-  { revalidate: 86400, tags: ['drive-data'] }
-);
-
-export const getRootBrowseFolder = async (): Promise<FolderBrowseResult> => {
-  const rootId = process.env.GOOGLE_DRIVE_FOLDER_ID;
-  if (!rootId) {
-    return { folderId: 'root', entries: [] };
-  }
-  return getBrowseFolder(rootId);
-};
 
 // Construit récursivement l'arborescence d'un modèle 3D
 async function buildFolderTree(
+  drive: drive_v3.Drive,
   folderId: string,
   folderName: string,
   allImagesCollector: DriveItem[]
 ): Promise<FolderNode> {
-  const children = await listAllChildren(folderId);
+  const children = await listAllChildren(drive, folderId);
 
   const files: DriveItem[] = [];
   const images: DriveItem[] = [];
@@ -226,7 +244,6 @@ async function buildFolderTree(
       images.push(imgItem);
       allImagesCollector.push(imgItem);
     } else {
-      // Inclut les STL, PDF et tout autre fichier imprimable/document
       files.push({
         id,
         name,
@@ -247,7 +264,7 @@ async function buildFolderTree(
 
   const subFolders = await Promise.all(
     subFolderRaw.map((sub) =>
-      buildFolderTree(sub.id, sub.name, allImagesCollector)
+      buildFolderTree(drive, sub.id, sub.name, allImagesCollector)
     )
   );
 
@@ -275,7 +292,16 @@ function countStlInTree(nodes: FolderNode[]): number {
   return count;
 }
 
-async function fetchModelDetails(modelId: string): Promise<ModelDetails> {
+export async function getCachedModelDetails(
+  modelId: string
+): Promise<ModelDetails> {
+  const cacheKey = `model_${modelId}`;
+  const cached = readJsonCache<ModelDetails>(cacheKey);
+  if (cached) {
+    return cached;
+  }
+
+  const drive = getDriveClient();
   const meta = await drive.files.get({
     fileId: modelId,
     fields: 'id, name, description',
@@ -285,10 +311,8 @@ async function fetchModelDetails(modelId: string): Promise<ModelDetails> {
   const modelName = meta.data.name || 'Modèle 3D';
   const allImages: DriveItem[] = [];
 
-  const rootNode = await buildFolderTree(modelId, modelName, allImages);
+  const rootNode = await buildFolderTree(drive, modelId, modelName, allImages);
 
-  // Si le modèle contient des fichiers directement à sa racine (sans sous-dossier),
-  // on expose ce nœud racine en premier pour qu'ils restent accessibles et téléchargeables.
   const folderTree: FolderNode[] =
     rootNode.files.length > 0
       ? [
@@ -304,7 +328,7 @@ async function fetchModelDetails(modelId: string): Promise<ModelDetails> {
         ]
       : rootNode.subFolders;
 
-  return {
+  const details: ModelDetails = {
     id: modelId,
     name: parseFolderName(modelName).displayName,
     description: meta.data.description || undefined,
@@ -312,25 +336,20 @@ async function fetchModelDetails(modelId: string): Promise<ModelDetails> {
     folderTree,
     totalStlCount: countStlInTree(folderTree),
   };
+
+  writeJsonCache(cacheKey, details);
+  return details;
 }
-
-export const getModelDetails = unstable_cache(
-  async (modelId: string): Promise<ModelDetails> => {
-    return fetchModelDetails(modelId);
-  },
-  ['vitrine-model-details'],
-  { revalidate: 86400, tags: ['drive-data'] }
-);
-
-// Alias de compatibilité pour les routes API et page.tsx
-export const getCachedModelDetails = getModelDetails;
 
 export async function getCachedFolderChildren(
   folderId?: string
 ): Promise<FolderBrowseResult> {
-  const targetId = folderId || process.env.GOOGLE_DRIVE_FOLDER_ID;
+  if (!isDriveConfigured()) {
+    return { folderId: 'unconfigured', entries: [] };
+  }
+  const targetId = folderId || getDriveConfig().folderId;
   if (!targetId) {
     return { folderId: 'root', entries: [] };
   }
-  return getBrowseFolder(targetId);
+  return fetchFolderEntries(targetId);
 }
