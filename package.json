@@ -1,6 +1,6 @@
 {
   "name": "vitrine-stl",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "private": true,
   "main": "electron/main.js",
   "scripts": {
@@ -45,7 +45,7 @@
       "package.json",
       "node_modules/**/*"
     ],
-  "extraResources": [
+    "extraResources": [
       {
         "from": ".next/standalone",
         "to": "standalone",
