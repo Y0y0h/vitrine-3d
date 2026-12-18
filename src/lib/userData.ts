@@ -25,6 +25,7 @@ export interface CheckedItem {
 export interface UserMetadata {
   favorites: FavoriteItem[];
   checked: Record<string, CheckedItem>;
+  customCovers?: Record<string, string>;
 }
 
 const DATA_FILENAME = '_vitrine_data.json';
@@ -33,6 +34,7 @@ const METADATA_TTL_MS = 30_000;
 const DEFAULT_DATA: UserMetadata = {
   favorites: [],
   checked: {},
+  customCovers: {},
 };
 
 // Cache mémoire du fileId et des métadonnées + file d'écriture séquentielle anti-conflit
@@ -89,15 +91,16 @@ export async function getUserMetadata(forceFresh = false): Promise<UserMetadata>
     return {
       favorites: [...cachedMetadata.favorites],
       checked: { ...cachedMetadata.checked },
+      customCovers: { ...(cachedMetadata.customCovers || {}) },
     };
   }
 
   try {
     const fileId = await findDataFileId();
     if (!fileId) {
-      cachedMetadata = { favorites: [], checked: {} };
+      cachedMetadata = { favorites: [], checked: {}, customCovers: {} };
       cachedMetadataAt = Date.now();
-      return { favorites: [], checked: {} };
+      return { favorites: [], checked: {}, customCovers: {} };
     }
 
     const drive = getDriveClient();
@@ -115,12 +118,17 @@ export async function getUserMetadata(forceFresh = false): Promise<UserMetadata>
         parsed.checked && typeof parsed.checked === 'object'
           ? parsed.checked
           : {},
+      customCovers:
+        parsed.customCovers && typeof parsed.customCovers === 'object'
+          ? parsed.customCovers
+          : {},
     };
     cachedMetadata = normalized;
     cachedMetadataAt = Date.now();
     return {
       favorites: [...normalized.favorites],
       checked: { ...normalized.checked },
+      customCovers: { ...(normalized.customCovers || {}) },
     };
   } catch (error) {
     console.error('Erreur lecture _vitrine_data.json:', error);
@@ -173,6 +181,7 @@ export async function saveUserMetadata(data: UserMetadata): Promise<void> {
   cachedMetadata = {
     favorites: [...data.favorites],
     checked: { ...data.checked },
+    customCovers: { ...(data.customCovers || {}) },
   };
   cachedMetadataAt = Date.now();
 }
@@ -189,7 +198,9 @@ export type UserMetadataPayload =
       ancestorIds: string[];
       comment?: string;
     }
-  | { action: 'removeCheck'; id: string };
+  | { action: 'removeCheck'; id: string }
+  | { action: 'setCover'; folderId: string; imageId: string }
+  | { action: 'removeCover'; folderId: string };
 
 export async function updateUserMetadata(
   payload: UserMetadataPayload
@@ -250,6 +261,13 @@ export async function updateUserMetadata(
       };
     } else if (payload.action === 'removeCheck') {
       delete current.checked[payload.id];
+    } else if (payload.action === 'setCover') {
+      if (!current.customCovers) current.customCovers = {};
+      current.customCovers[payload.folderId] = payload.imageId;
+    } else if (payload.action === 'removeCover') {
+      if (current.customCovers) {
+        delete current.customCovers[payload.folderId];
+      }
     }
 
     await saveUserMetadata(current);
@@ -333,6 +351,7 @@ export async function ensureCheckedAncestorsComplete(
   const repaired: UserMetadata = {
     favorites: [...data.favorites],
     checked: nextChecked,
+    customCovers: { ...(data.customCovers || {}) },
   };
 
   // Persiste la réparation sur Google Drive (une seule fois) via la file d'écriture

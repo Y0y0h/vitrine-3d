@@ -21,6 +21,8 @@ import {
   Star,
   MapPin,
   ChevronRight,
+  Sparkles,
+  Check,
 } from 'lucide-react';
 
 interface ModelDetailModalProps {
@@ -30,6 +32,7 @@ interface ModelDetailModalProps {
   breadcrumbs: BreadcrumbItem[];
   resolvedPath: ResolvedItemPath | null;
   favoritesById: Map<string, FavoriteItem>;
+  customCovers: Record<string, string>;
   checkedMap: Record<string, CheckedItem>;
   checkedCountByFolderId: Map<string, number>;
   onClose: () => void;
@@ -52,6 +55,8 @@ interface ModelDetailModalProps {
     modelId?: string;
   }) => Promise<void>;
   onRemoveCheck: (nodeId: string) => Promise<void>;
+  onSetCustomCover: (folderId: string, imageId: string) => Promise<void>;
+  onRemoveCustomCover: (folderId: string) => Promise<void>;
   onPreloadImage: (imgId: string, thumb?: boolean) => void;
 }
 
@@ -62,6 +67,7 @@ export default function ModelDetailModal({
   breadcrumbs,
   resolvedPath,
   favoritesById,
+  customCovers,
   checkedMap,
   checkedCountByFolderId,
   onClose,
@@ -71,6 +77,8 @@ export default function ModelDetailModal({
   onRemoveFavorite,
   onSaveCheckDate,
   onRemoveCheck,
+  onSetCustomCover,
+  onRemoveCustomCover,
   onPreloadImage,
 }: ModelDetailModalProps) {
   const [activeTab, setActiveTab] = useState<'3d' | 'images'>('images');
@@ -347,6 +355,22 @@ export default function ModelDetailModal({
       ? resolvedPath.browseBreadcrumbs
       : breadcrumbs;
 
+  const parentCategoryCrumb = (() => {
+    for (let i = displayBreadcrumbs.length - 1; i >= 0; i--) {
+      const c = displayBreadcrumbs[i];
+      if (c.id !== 'root' && c.id !== 'favorites' && c.id !== 'history') {
+        return c;
+      }
+    }
+    return null;
+  })();
+
+  const isCurrentModelCover =
+    Boolean(selectedImgId) && customCovers[selectedModel.id] === selectedImgId;
+  const isCurrentParentCover =
+    Boolean(selectedImgId && parentCategoryCrumb) &&
+    customCovers[parentCategoryCrumb!.id] === selectedImgId;
+
   return (
     <div
       onClick={onClose}
@@ -504,32 +528,102 @@ export default function ModelDetailModal({
           <div className="flex-1 min-h-0 flex flex-col lg:flex-row">
             {/* COLONNE GAUCHE FIXE */}
             <div className="lg:w-[54%] p-4 sm:p-6 border-b lg:border-b-0 lg:border-r border-zinc-800 flex flex-col gap-3 shrink-0 bg-zinc-900/50">
-              <div className="flex gap-2">
-                {modelDetails.images.length > 0 && (
-                  <button
-                    onClick={() => setActiveTab('images')}
-                    className={`flex items-center gap-2 px-3.5 py-1.5 rounded-xl text-xs sm:text-sm font-medium transition ${
-                      activeTab === 'images'
-                        ? 'bg-emerald-500 text-zinc-950'
-                        : 'bg-zinc-800 text-zinc-300 hover:bg-zinc-700'
-                    }`}
-                  >
-                    <ImageIcon className="w-4 h-4" />
-                    Photos ({modelDetails.images.length})
-                  </button>
-                )}
-                {selected3dId && (
-                  <button
-                    onClick={() => setActiveTab('3d')}
-                    className={`flex items-center gap-2 px-3.5 py-1.5 rounded-xl text-xs sm:text-sm font-medium transition ${
-                      activeTab === '3d'
-                        ? 'bg-sky-500 text-zinc-950'
-                        : 'bg-zinc-800 text-zinc-300 hover:bg-zinc-700'
-                    }`}
-                  >
-                    <Box className="w-4 h-4" />
-                    Visionneuse 3D ({selected3dType.toUpperCase()})
-                  </button>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex gap-2">
+                  {modelDetails.images.length > 0 && (
+                    <button
+                      onClick={() => setActiveTab('images')}
+                      className={`flex items-center gap-2 px-3.5 py-1.5 rounded-xl text-xs sm:text-sm font-medium transition ${
+                        activeTab === 'images'
+                          ? 'bg-emerald-500 text-zinc-950'
+                          : 'bg-zinc-800 text-zinc-300 hover:bg-zinc-700'
+                      }`}
+                    >
+                      <ImageIcon className="w-4 h-4" />
+                      Photos ({modelDetails.images.length})
+                    </button>
+                  )}
+                  {selected3dId && (
+                    <button
+                      onClick={() => setActiveTab('3d')}
+                      className={`flex items-center gap-2 px-3.5 py-1.5 rounded-xl text-xs sm:text-sm font-medium transition ${
+                        activeTab === '3d'
+                          ? 'bg-sky-500 text-zinc-950'
+                          : 'bg-zinc-800 text-zinc-300 hover:bg-zinc-700'
+                      }`}
+                    >
+                      <Box className="w-4 h-4" />
+                      Visionneuse 3D ({selected3dType.toUpperCase()})
+                    </button>
+                  )}
+                </div>
+
+                {activeTab === 'images' && selectedImgId && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        isCurrentModelCover
+                          ? void onRemoveCustomCover(selectedModel.id)
+                          : void onSetCustomCover(
+                              selectedModel.id,
+                              selectedImgId
+                            )
+                      }
+                      title={
+                        isCurrentModelCover
+                          ? 'Miniature personnalisée active — cliquer pour réinitialiser'
+                          : 'Utiliser cette photo comme miniature de ce modèle'
+                      }
+                      className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-medium border transition ${
+                        isCurrentModelCover
+                          ? 'bg-emerald-500/20 border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/30'
+                          : 'bg-zinc-800 hover:bg-zinc-700 border-zinc-700 text-zinc-200'
+                      }`}
+                    >
+                      {isCurrentModelCover ? (
+                        <Check className="w-3.5 h-3.5" />
+                      ) : (
+                        <Sparkles className="w-3.5 h-3.5 text-amber-400" />
+                      )}
+                      {isCurrentModelCover
+                        ? 'Miniature du modèle'
+                        : 'Définir miniature'}
+                    </button>
+
+                    {parentCategoryCrumb && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          isCurrentParentCover
+                            ? void onRemoveCustomCover(parentCategoryCrumb.id)
+                            : void onSetCustomCover(
+                                parentCategoryCrumb.id,
+                                selectedImgId
+                              )
+                        }
+                        title={
+                          isCurrentParentCover
+                            ? `Miniature active pour « ${parentCategoryCrumb.label} » — cliquer pour réinitialiser`
+                            : `Utiliser cette photo comme miniature de la rubrique « ${parentCategoryCrumb.label} »`
+                        }
+                        className={`flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-medium border transition max-w-[200px] ${
+                          isCurrentParentCover
+                            ? 'bg-amber-500/20 border-amber-500/40 text-amber-300'
+                            : 'bg-zinc-800/80 hover:bg-zinc-700 border-zinc-700 text-zinc-300'
+                        }`}
+                      >
+                        {isCurrentParentCover ? (
+                          <Check className="w-3.5 h-3.5 shrink-0" />
+                        ) : (
+                          <ImageIcon className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                        )}
+                        <span className="truncate">
+                          Rubrique « {parentCategoryCrumb.label} »
+                        </span>
+                      </button>
+                    )}
+                  </div>
                 )}
               </div>
 

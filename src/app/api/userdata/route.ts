@@ -36,7 +36,9 @@ export async function POST(request: NextRequest) {
       action !== 'setFavorite' &&
       action !== 'removeFavorite' &&
       action !== 'setCheck' &&
-      action !== 'removeCheck'
+      action !== 'removeCheck' &&
+      action !== 'setCover' &&
+      action !== 'removeCover'
     ) {
       return new NextResponse('Action invalide', { status: 400 });
     }
@@ -49,6 +51,8 @@ export async function POST(request: NextRequest) {
       date: body.date,
       ancestorIds: Array.isArray(body.ancestorIds) ? body.ancestorIds : [],
       comment: body.comment,
+      folderId: body.folderId,
+      imageId: body.imageId,
     });
 
     return NextResponse.json(updated);

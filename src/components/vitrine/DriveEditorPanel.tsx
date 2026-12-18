@@ -14,7 +14,6 @@ import {
   Check,
   ChevronRight,
   ClipboardPaste,
-  Copy,
   File,
   FileText,
   Folder,
@@ -24,7 +23,9 @@ import {
   Loader2,
   Pencil,
   RefreshCw,
+  RotateCcw,
   Scissors,
+  Sparkles,
   Trash2,
   X,
   AlertTriangle,
@@ -33,12 +34,15 @@ import {
 const CATEGORY_REGEX = /^\d+\s*\.\s*/;
 
 interface DriveEditorPanelProps {
+  customCovers: Record<string, string>;
+  onSetCustomCover: (folderId: string, imageId: string) => Promise<void>;
+  onRemoveCustomCover: (folderId: string) => Promise<void>;
   onClose: () => void;
   onSyncVitrine: () => void;
 }
 
 interface ClipboardState {
-  mode: 'copy' | 'cut';
+  mode: 'cut';
   items: DriveEditorNode[];
 }
 
@@ -49,6 +53,9 @@ interface ContextMenuState {
 }
 
 export default function DriveEditorPanel({
+  customCovers,
+  onSetCustomCover,
+  onRemoveCustomCover,
   onClose,
   onSyncVitrine,
 }: DriveEditorPanelProps) {
@@ -81,10 +88,9 @@ export default function DriveEditorPanel({
   );
   const [newFolderName, setNewFolderName] = useState<string>('');
 
-  // Glisser-déposer
+  // Glisser-déposer (déplacement fichiers et dossiers)
   const [draggedItems, setDraggedItems] = useState<DriveEditorNode[]>([]);
   const [dragOverFolderId, setDragOverFolderId] = useState<string | null>(null);
-  const [dragIsCopy, setDragIsCopy] = useState<boolean>(false);
 
   // États feedback
   const [busyMessage, setBusyMessage] = useState<string | null>(null);
@@ -326,41 +332,21 @@ export default function DriveEditorPanel({
     [isDescendant, loadFolder, showToast]
   );
 
-  const executeCopyFiles = useCallback(
-    async (items: DriveEditorNode[], targetFolderId: string) => {
-      const filesOnly = items.filter((i) => !i.isFolder);
-      if (filesOnly.length === 0) {
-        setErrorMsg(
-          'Seule la copie de fichiers est activée (pour les dossiers, utilise le déplacement).'
-        );
-        return;
+  const getAncestorFolders = useCallback(
+    (node: DriveEditorNode): DriveEditorNode[] => {
+      const chain: DriveEditorNode[] = [];
+      let parentId = node.parentId;
+      let guard = 0;
+      while (parentId && parentId !== rootDriveId && guard < 12) {
+        const parentNode = nodeById.get(parentId);
+        if (!parentNode) break;
+        chain.push(parentNode);
+        parentId = parentNode.parentId;
+        guard += 1;
       }
-
-      setBusyMessage(`Copie de ${filesOnly.length} fichier(s)...`);
-      setErrorMsg(null);
-      try {
-        const res = await fetch('/api/drive-edit', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            action: 'copyFiles',
-            fileIds: filesOnly.map((f) => f.id),
-            targetParentId: targetFolderId,
-          }),
-        });
-        if (!res.ok) {
-          setErrorMsg(await res.text());
-          return;
-        }
-        await loadFolder(targetFolderId);
-        setExpandedIds((prev) => ({ ...prev, [targetFolderId]: true }));
-        setHasUnsyncedChanges(true);
-        showToast(`${filesOnly.length} fichier(s) copié(s)`);
-      } finally {
-        setBusyMessage(null);
-      }
+      return chain;
     },
-    [loadFolder, showToast]
+    [nodeById, rootDriveId]
   );
 
   const executeRename = useCallback(
@@ -477,29 +463,23 @@ export default function DriveEditorPanel({
       ? getSelectedNodes()
       : [node];
     setDraggedItems(itemsToDrag);
-    e.dataTransfer.effectAllowed = itemsToDrag.every((i) => !i.isFolder)
-      ? 'copyMove'
-      : 'move';
+    e.dataTransfer.effectAllowed = 'move';
     e.dataTransfer.setData('text/plain', itemsToDrag.map((i) => i.id).join(','));
   };
 
   const handleDragOverFolder = (e: React.DragEvent, targetFolderId: string) => {
     if (draggedItems.length === 0) return;
-    const canCopy = draggedItems.every((i) => !i.isFolder) && e.ctrlKey;
-    const invalid =
-      !canCopy &&
-      draggedItems.some(
-        (item) =>
-          item.id === targetFolderId ||
-          (item.isFolder && isDescendant(targetFolderId, item.id))
-      );
+    const invalid = draggedItems.some(
+      (item) =>
+        item.id === targetFolderId ||
+        (item.isFolder && isDescendant(targetFolderId, item.id))
+    );
     if (invalid) return;
 
     e.preventDefault();
     e.stopPropagation();
-    e.dataTransfer.dropEffect = canCopy ? 'copy' : 'move';
+    e.dataTransfer.dropEffect = 'move';
     setDragOverFolderId(targetFolderId);
-    setDragIsCopy(canCopy);
   };
 
   const handleDropOnFolder = async (
@@ -509,23 +489,16 @@ export default function DriveEditorPanel({
     e.preventDefault();
     e.stopPropagation();
     const items = draggedItems;
-    const isCopy = items.every((i) => !i.isFolder) && e.ctrlKey;
     setDraggedItems([]);
     setDragOverFolderId(null);
-    setDragIsCopy(false);
 
     if (items.length === 0) return;
-    if (isCopy) {
-      await executeCopyFiles(items, targetFolderId);
-    } else {
-      await executeMove(items, targetFolderId);
-    }
+    await executeMove(items, targetFolderId);
   };
 
   const handleDragEnd = () => {
     setDraggedItems([]);
     setDragOverFolderId(null);
-    setDragIsCopy(false);
   };
 
   // --- Menu contextuel clic droit ---
@@ -543,8 +516,8 @@ export default function DriveEditorPanel({
     }
 
     // Garder le menu dans la fenêtre
-    const menuWidth = 230;
-    const menuHeight = 250;
+    const menuWidth = 260;
+    const menuHeight = 310;
     const x = Math.min(e.clientX, window.innerWidth - menuWidth - 12);
     const y = Math.min(e.clientY, window.innerHeight - menuHeight - 12);
     setContextMenu({ x: Math.max(8, x), y: Math.max(8, y), node });
@@ -569,7 +542,6 @@ export default function DriveEditorPanel({
   };
 
   const selectedNodes = getSelectedNodes();
-  const selectedFilesOnly = selectedNodes.filter((n) => !n.isFolder);
 
   const renderIcon = (node: DriveEditorNode, isOpen: boolean) => {
     if (node.isFolder) {
@@ -694,9 +666,7 @@ export default function DriveEditorPanel({
                 style={{ paddingLeft: `${depth * 18 + 8}px` }}
                 className={`group flex items-center gap-1.5 py-1.5 pr-2.5 text-xs select-none cursor-pointer border-l-2 transition ${
                   isDropTarget
-                    ? dragIsCopy
-                      ? 'bg-emerald-500/20 border-emerald-400 text-emerald-100'
-                      : 'bg-sky-500/25 border-sky-400 text-sky-100'
+                    ? 'bg-sky-500/25 border-sky-400 text-sky-100'
                     : isSelected
                     ? 'bg-sky-500/15 border-sky-400 text-zinc-100'
                     : 'border-transparent hover:bg-zinc-800/60 text-zinc-300'
@@ -767,14 +737,17 @@ export default function DriveEditorPanel({
                     <span className="truncate flex-1">{node.name}</span>
 
                     {isDropTarget && (
+                      <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded shrink-0 bg-sky-500 text-zinc-950">
+                        Déplacer ici
+                      </span>
+                    )}
+
+                    {node.isFolder && customCovers[node.id] && !isDropTarget && (
                       <span
-                        className={`text-[10px] font-semibold px-1.5 py-0.5 rounded shrink-0 ${
-                          dragIsCopy
-                            ? 'bg-emerald-500 text-zinc-950'
-                            : 'bg-sky-500 text-zinc-950'
-                        }`}
+                        title="Miniature personnalisée définie"
+                        className="text-amber-400 shrink-0"
                       >
-                        {dragIsCopy ? 'Copier ici' : 'Déplacer ici'}
+                        <Sparkles className="w-3 h-3" />
                       </span>
                     )}
 
@@ -817,7 +790,10 @@ export default function DriveEditorPanel({
       ? [contextMenu.node]
       : [];
 
-  const contextTargetFiles = contextTargetNodes.filter((n) => !n.isFolder);
+  const contextImageAncestors =
+    contextMenu?.node && contextMenu.node.isImage
+      ? getAncestorFolders(contextMenu.node)
+      : [];
   const contextPasteDestination = contextMenu?.node
     ? contextMenu.node.isFolder
       ? contextMenu.node.id
@@ -835,8 +811,7 @@ export default function DriveEditorPanel({
               <span className="truncate">Éditeur Google Drive (direct)</span>
             </h2>
             <p className="text-[11px] text-zinc-500 truncate">
-              Glisser = déplacer · Ctrl+Glisser = copier fichier · Clic droit =
-              actions
+              Glisser = déplacer · Clic droit = renommer, miniature, corbeille
             </p>
           </div>
 
@@ -878,25 +853,6 @@ export default function DriveEditorPanel({
                     {selectedNodes.length} sélectionné(s)
                   </span>
 
-                  {selectedFilesOnly.length > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setClipboard({
-                          mode: 'copy',
-                          items: selectedFilesOnly,
-                        });
-                        showToast(
-                          `${selectedFilesOnly.length} fichier(s) copié(s) — clic droit sur un dossier → Coller`
-                        );
-                      }}
-                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-zinc-800 hover:bg-zinc-700 text-zinc-200 transition"
-                    >
-                      <Copy className="w-3 h-3 text-emerald-400" />
-                      Copier ({selectedFilesOnly.length})
-                    </button>
-                  )}
-
                   <button
                     type="button"
                     onClick={() => {
@@ -933,12 +889,8 @@ export default function DriveEditorPanel({
 
             {clipboard && (
               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-500/15 border border-amber-500/30 text-amber-300">
-                {clipboard.mode === 'copy' ? (
-                  <Copy className="w-3 h-3" />
-                ) : (
-                  <Scissors className="w-3 h-3" />
-                )}
-                {clipboard.items.length} en mémoire
+                <Scissors className="w-3 h-3" />
+                {clipboard.items.length} à déplacer
                 <button
                   type="button"
                   onClick={() => setClipboard(null)}
@@ -1030,7 +982,7 @@ export default function DriveEditorPanel({
               </span>
               {dragOverFolderId === rootDriveId && (
                 <span className="text-sky-400 font-semibold">
-                  {dragIsCopy ? 'Copier à la racine' : 'Déplacer à la racine'}
+                  Déplacer à la racine
                 </span>
               )}
             </div>
@@ -1044,8 +996,64 @@ export default function DriveEditorPanel({
         <div
           onClick={(e) => e.stopPropagation()}
           style={{ left: contextMenu.x, top: contextMenu.y }}
-          className="fixed z-50 w-56 rounded-xl bg-zinc-900 border border-zinc-700 shadow-2xl py-1.5 text-xs text-zinc-200"
+          className="fixed z-50 w-64 rounded-xl bg-zinc-900 border border-zinc-700 shadow-2xl py-1.5 text-xs text-zinc-200"
         >
+          {/* Option phare sur une image : Définir comme miniature (0 octet Drive, effet immédiat !) */}
+          {contextMenu.node?.isImage && contextImageAncestors.length > 0 && (
+            <>
+              <div className="px-3 py-1 text-[10px] font-semibold uppercase tracking-wider text-amber-400/90 flex items-center gap-1.5">
+                <Sparkles className="w-3 h-3" />
+                Définir comme miniature de…
+              </div>
+              {contextImageAncestors.map((folder) => {
+                const isAlready =
+                  customCovers[folder.id] === contextMenu.node!.id;
+                return (
+                  <button
+                    key={folder.id}
+                    type="button"
+                    onClick={() => {
+                      const imgId = contextMenu.node!.id;
+                      setContextMenu(null);
+                      void onSetCustomCover(folder.id, imgId).then(() => {
+                        showToast(`Miniature définie pour « ${folder.name} »`);
+                      });
+                    }}
+                    className="w-full px-3 py-1.5 hover:bg-amber-500/15 flex items-center justify-between gap-2 text-left transition"
+                  >
+                    <span className="truncate text-amber-200">
+                      {folder.name}
+                    </span>
+                    {isAlready && (
+                      <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                    )}
+                  </button>
+                );
+              })}
+              <div className="my-1 border-t border-zinc-800" />
+            </>
+          )}
+
+          {contextMenu.node?.isFolder && customCovers[contextMenu.node.id] && (
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  const target = contextMenu.node!;
+                  setContextMenu(null);
+                  void onRemoveCustomCover(target.id).then(() => {
+                    showToast(`Miniature auto rétablie pour « ${target.name} »`);
+                  });
+                }}
+                className="w-full px-3 py-2 hover:bg-zinc-800 flex items-center gap-2 text-left text-amber-300 transition"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                Réinitialiser la miniature auto
+              </button>
+              <div className="my-1 border-t border-zinc-800" />
+            </>
+          )}
+
           {contextMenu.node && contextTargetNodes.length === 1 && (
             <button
               type="button"
@@ -1054,26 +1062,6 @@ export default function DriveEditorPanel({
             >
               <Pencil className="w-3.5 h-3.5 text-sky-400" />
               Renommer
-            </button>
-          )}
-
-          {contextTargetFiles.length > 0 && (
-            <button
-              type="button"
-              onClick={() => {
-                setClipboard({ mode: 'copy', items: contextTargetFiles });
-                setContextMenu(null);
-                showToast(
-                  `${contextTargetFiles.length} fichier(s) copié(s) en mémoire`
-                );
-              }}
-              className="w-full px-3 py-2 hover:bg-zinc-800 flex items-center gap-2 text-left transition"
-            >
-              <Copy className="w-3.5 h-3.5 text-emerald-400" />
-              Copier{' '}
-              {contextTargetFiles.length > 1
-                ? `${contextTargetFiles.length} fichiers`
-                : 'le fichier'}
             </button>
           )}
 
@@ -1103,19 +1091,13 @@ export default function DriveEditorPanel({
               onClick={() => {
                 const cb = clipboard;
                 setContextMenu(null);
-                if (cb.mode === 'copy') {
-                  void executeCopyFiles(cb.items, contextPasteDestination);
-                } else {
-                  setClipboard(null);
-                  void executeMove(cb.items, contextPasteDestination);
-                }
+                setClipboard(null);
+                void executeMove(cb.items, contextPasteDestination);
               }}
               className="w-full px-3 py-2 hover:bg-zinc-800 flex items-center gap-2 text-left text-emerald-300 font-medium transition"
             >
               <ClipboardPaste className="w-3.5 h-3.5" />
-              {clipboard.mode === 'copy'
-                ? `Coller la copie ici (${clipboard.items.length})`
-                : `Déplacer ici (${clipboard.items.length})`}
+              Déplacer ici ({clipboard.items.length})
             </button>
           )}
 

@@ -263,6 +263,71 @@ export function useUserMetadata(
     }
   }, []);
 
+  const customCovers = useMemo(
+    () => userData.customCovers || {},
+    [userData.customCovers]
+  );
+
+  const setCustomCover = useCallback(
+    async (folderId: string, imageId: string) => {
+      if (!folderId || !imageId) return;
+      const previousData = userDataRef.current;
+
+      setUserData({
+        ...previousData,
+        customCovers: {
+          ...(previousData.customCovers || {}),
+          [folderId]: imageId,
+        },
+      });
+
+      try {
+        const res = await fetch('/api/userdata', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'setCover', folderId, imageId }),
+        });
+        if (res.ok) {
+          const updated: UserMetadata = await res.json();
+          setUserData(updated);
+        } else {
+          setUserData(previousData);
+        }
+      } catch {
+        setUserData(previousData);
+      }
+    },
+    []
+  );
+
+  const removeCustomCover = useCallback(async (folderId: string) => {
+    if (!folderId) return;
+    const previousData = userDataRef.current;
+    const nextCovers = { ...(previousData.customCovers || {}) };
+    delete nextCovers[folderId];
+
+    setUserData({
+      ...previousData,
+      customCovers: nextCovers,
+    });
+
+    try {
+      const res = await fetch('/api/userdata', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'removeCover', folderId }),
+      });
+      if (res.ok) {
+        const updated: UserMetadata = await res.json();
+        setUserData(updated);
+      } else {
+        setUserData(previousData);
+      }
+    } catch {
+      setUserData(previousData);
+    }
+  }, []);
+
   const refreshUserData = useCallback(async () => {
     try {
       const res = await fetch('/api/userdata');
@@ -278,6 +343,7 @@ export function useUserMetadata(
   return {
     userData,
     favoritesById,
+    customCovers,
     checkedCountByFolderId,
     checkedCountTotal,
     getCheckedCountForFolder,
@@ -285,6 +351,8 @@ export function useUserMetadata(
     removeFavorite,
     saveCheckDate,
     removeCheck,
+    setCustomCover,
+    removeCustomCover,
     refreshUserData,
   };
 }

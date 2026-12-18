@@ -18,6 +18,7 @@ import {
 interface HistoryViewProps {
   checkedMap: Record<string, CheckedItem>;
   favoritesById: Map<string, FavoriteItem>;
+  customCovers: Record<string, string>;
   indexById: Map<string, LibraryIndexEntry>;
   resolveItemPath: (itemId: string) => Promise<ResolvedItemPath | null>;
   search: string;
@@ -30,6 +31,7 @@ interface HistoryViewProps {
 export default function HistoryView({
   checkedMap,
   favoritesById,
+  customCovers,
   indexById,
   resolveItemPath,
   search,
@@ -93,6 +95,9 @@ export default function HistoryView({
 
       const fav = favoritesById.get(item.id);
       const coverImageId =
+        customCovers[item.id] ||
+        (resolved?.parentModel ? customCovers[resolved.parentModel.id] : undefined) ||
+        (indexedEntry ? customCovers[indexedEntry.id] : undefined) ||
         fav?.coverImageId ||
         resolved?.parentModel?.coverImageId ||
         indexedEntry?.coverImageId;
@@ -122,7 +127,7 @@ export default function HistoryView({
       : enriched;
 
     return filtered.sort((a, b) => b.item.date.localeCompare(a.item.date));
-  }, [checkedMap, favoritesById, indexById, resolvedMap, search]);
+  }, [checkedMap, customCovers, favoritesById, indexById, resolvedMap, search]);
 
   const currentMonthPrefix = new Date().toISOString().slice(0, 7);
   const thisMonthCount = useMemo(

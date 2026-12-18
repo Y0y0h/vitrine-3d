@@ -98,6 +98,7 @@ export default function VitrineClient({
   const {
     userData,
     favoritesById,
+    customCovers,
     checkedCountByFolderId,
     checkedCountTotal,
     getCheckedCountForFolder,
@@ -105,6 +106,8 @@ export default function VitrineClient({
     removeFavorite,
     saveCheckDate,
     removeCheck,
+    setCustomCover,
+    removeCustomCover,
     refreshUserData,
   } = useUserMetadata(
     initialUserData,
@@ -738,6 +741,7 @@ export default function VitrineClient({
               <HistoryView
                 checkedMap={userData.checked}
                 favoritesById={favoritesById}
+                customCovers={customCovers}
                 indexById={library.indexById}
                 resolveItemPath={library.resolveItemPath}
                 search={deferredSearch}
@@ -790,11 +794,17 @@ export default function VitrineClient({
                         favoritesById.get(entry.id)?.parentName ||
                         undefined
                       : undefined;
+                    const resolvedCoverId =
+                      customCovers[entry.id] || entry.coverImageId;
+                    const entryWithCover =
+                      resolvedCoverId !== entry.coverImageId
+                        ? { ...entry, coverImageId: resolvedCoverId }
+                        : entry;
 
                     return (
                       <EntryCard
                         key={entry.id}
-                        entry={entry}
+                        entry={entryWithCover}
                         isInFavoritesView={isInFavoritesView}
                         favoriteEntry={favoritesById.get(entry.id)}
                         checkedInfo={userData.checked[entry.id]}
@@ -859,6 +869,9 @@ export default function VitrineClient({
               className="shrink-0 h-full min-w-[300px]"
             >
               <DriveEditorPanel
+                customCovers={customCovers}
+                onSetCustomCover={setCustomCover}
+                onRemoveCustomCover={removeCustomCover}
                 onClose={() => setEditMode(false)}
                 onSyncVitrine={() => void handleRefreshDrive()}
               />
@@ -889,6 +902,7 @@ export default function VitrineClient({
           breadcrumbs={breadcrumbs}
           resolvedPath={selectedModelPath}
           favoritesById={favoritesById}
+          customCovers={customCovers}
           checkedMap={userData.checked}
           checkedCountByFolderId={checkedCountByFolderId}
           onClose={handleCloseModel}
@@ -900,6 +914,8 @@ export default function VitrineClient({
           onRemoveFavorite={removeFavorite}
           onSaveCheckDate={saveCheckDate}
           onRemoveCheck={removeCheck}
+          onSetCustomCover={setCustomCover}
+          onRemoveCustomCover={removeCustomCover}
           onPreloadImage={cache.preloadImage}
         />
       )}
