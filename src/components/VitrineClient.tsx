@@ -3,6 +3,7 @@
 import {
   useCallback,
   useDeferredValue,
+  useEffect,
   useMemo,
   useRef,
   useState,
@@ -24,7 +25,14 @@ import EntryCard from './vitrine/EntryCard';
 import HistoryView from './vitrine/HistoryView';
 import ModelDetailModal from './vitrine/ModelDetailModal';
 import SettingsModal from './vitrine/SettingsModal';
+import DriveEditorPanel from './vitrine/DriveEditorPanel';
 import { Globe, Loader2, Database } from 'lucide-react';
+
+const MIN_GRID_COLUMNS = 2;
+const MAX_GRID_COLUMNS = 10;
+const DEFAULT_GRID_COLUMNS = 6;
+const GRID_COLUMNS_STORAGE_KEY = 'vitrine_grid_columns_v1';
+const EDITOR_WIDTH_STORAGE_KEY = 'vitrine_editor_width_v1';
 
 interface VitrineClientProps {
   isConfigured: boolean;
@@ -40,6 +48,17 @@ export default function VitrineClient({
   const [configured, setConfigured] = useState(isConfigured);
   const [showSettingsModal, setShowSettingsModal] = useState(!isConfigured);
   const [settingsTab, setSettingsTab] = useState<'drive' | 'cache'>('drive');
+
+  // Zoom de la grille (nombre de colonnes, persisté en localStorage)
+  const [gridColumns, setGridColumns] = useState<number>(DEFAULT_GRID_COLUMNS);
+
+  // Mode Édition (split-screen redimensionnable Vitrine gauche / Drive droite)
+  const [editMode, setEditMode] = useState<boolean>(false);
+  const [editorWidthPercent, setEditorWidthPercent] = useState<number>(42);
+  const [isResizingSplit, setIsResizingSplit] = useState<boolean>(false);
+  const splitContainerRef = useRef<HTMLDivElement | null>(null);
+  const vitrinePaneRef = useRef<HTMLDivElement | null>(null);
+  const lastWheelZoomAtRef = useRef<number>(0);
 
   const [rootEntries, setRootEntries] = useState<BrowseEntry[]>(initialEntries);
   const [currentEntries, setCurrentEntries] =
@@ -93,6 +112,122 @@ export default function VitrineClient({
     library.resolveItemPath
   );
 
+  // Restaurer le zoom grille et la largeur du panneau d'édition au montage client
+  useEffect(() => {
+    try {
+      const savedCols = Number(
+        window.localStorage.getItem(GRID_COLUMNS_STORAGE_KEY)
+      );
+      if (
+        !Number.isNaN(savedCols) &&
+        savedCols >= MIN_GRID_COLUMNS &&
+        savedCols <= MAX_GRID_COLUMNS
+      ) {
+        setGridColumns(savedCols);
+      }
+
+      const savedWidth = Number(
+        window.localStorage.getItem(EDITOR_WIDTH_STORAGE_KEY)
+      );
+      if (!Number.isNaN(savedWidth) && savedWidth >= 25 && savedWidth <= 70) {
+        setEditorWidthPercent(savedWidth);
+      }
+    } catch {
+      // ignorer
+    }
+  }, []);
+
+  const updateGridColumns = useCallback((updaterFn: (prev: number) => number) => {
+    setGridColumns((prev) => {
+      const next = Math.max(
+        MIN_GRID_COLUMNS,
+        Math.min(MAX_GRID_COLUMNS, updaterFn(prev))
+      );
+      try {
+        window.localStorage.setItem(GRID_COLUMNS_STORAGE_KEY, String(next));
+      } catch {
+        // ignorer
+      }
+      return next;
+    });
+  }, []);
+
+  const handleZoomIn = useCallback(
+    () => updateGridColumns((prev) => prev - 1),
+    [updateGridColumns]
+  );
+  const handleZoomOut = useCallback(
+    () => updateGridColumns((prev) => prev + 1),
+    [updateGridColumns]
+  );
+  const handleResetZoom = useCallback(
+    () => updateGridColumns(() => DEFAULT_GRID_COLUMNS),
+    [updateGridColumns]
+  );
+
+  // Ctrl + Molette sur la zone vitrine pour ajuster le nombre de colonnes
+  useEffect(() => {
+    const target = vitrinePaneRef.current;
+    if (!target) return;
+
+    const handleWheel = (e: WheelEvent) => {
+      if (!e.ctrlKey || selectedModel || showSettingsModal) return;
+      e.preventDefault();
+
+      const now = Date.now();
+      if (now - lastWheelZoomAtRef.current < 85) return;
+      lastWheelZoomAtRef.current = now;
+
+      if (e.deltaY < 0) {
+        handleZoomIn();
+      } else if (e.deltaY > 0) {
+        handleZoomOut();
+      }
+    };
+
+    target.addEventListener('wheel', handleWheel, { passive: false });
+    return () => target.removeEventListener('wheel', handleWheel);
+  }, [handleZoomIn, handleZoomOut, selectedModel, showSettingsModal]);
+
+  // Redimensionnement fluide du séparateur entre la vitrine et l'éditeur Drive
+  const startSplitResize = useCallback((e: React.MouseEvent) => {
+    e.preventDefault();
+    setIsResizingSplit(true);
+
+    const onMouseMove = (moveEvent: MouseEvent) => {
+      const container = splitContainerRef.current;
+      if (!container) return;
+      const rect = container.getBoundingClientRect();
+      if (rect.width <= 0) return;
+      const rightPx = rect.right - moveEvent.clientX;
+      const nextPercent = Math.max(
+        25,
+        Math.min(70, Math.round((rightPx / rect.width) * 1000) / 10)
+      );
+      setEditorWidthPercent(nextPercent);
+    };
+
+    const onMouseUp = () => {
+      setIsResizingSplit(false);
+      window.removeEventListener('mousemove', onMouseMove);
+      window.removeEventListener('mouseup', onMouseUp);
+      setEditorWidthPercent((current) => {
+        try {
+          window.localStorage.setItem(
+            EDITOR_WIDTH_STORAGE_KEY,
+            String(current)
+          );
+        } catch {
+          // ignorer
+        }
+        return current;
+      });
+    };
+
+    window.addEventListener('mousemove', onMouseMove);
+    window.addEventListener('mouseup', onMouseUp);
+  }, []);
+
   const flashHighlight = useCallback((entryId: string) => {
     if (highlightTimerRef.current) {
       clearTimeout(highlightTimerRef.current);
@@ -117,7 +252,6 @@ export default function VitrineClient({
     (scope: SearchScope) => {
       setSearchScope(scope);
       setVisibleCount(ITEMS_PER_PAGE);
-      // Si l'utilisateur passe en recherche globale sans index encore généré, lancer une indexation rapide
       if (
         scope === 'global' &&
         !library.libraryIndex &&
@@ -237,7 +371,6 @@ export default function VitrineClient({
     [cache, rootEntries]
   );
 
-  // Retrouve et affiche n'importe quel élément (favori, historique, recherche) dans l'arborescence complète
   const locateItemInTree = useCallback(
     async (itemId: string) => {
       setLocatingId(itemId);
@@ -266,7 +399,6 @@ export default function VitrineClient({
       setSelectedModel(entry);
       setSelectedModelPath(null);
 
-      // Résoudre en parallèle le vrai chemin complet (utile si ouvert depuis Favoris/Historique/Global)
       void library.resolveItemPath(entry.id).then((resolved) => {
         if (reqId === modelReqIdRef.current && resolved) {
           setSelectedModelPath(resolved);
@@ -297,7 +429,6 @@ export default function VitrineClient({
     [cache, library]
   );
 
-  // Ouvre directement un élément de l'historique (remonte au modèle parent si c'est un sous-dossier interne)
   const handleOpenCheckedItem = useCallback(
     async (item: CheckedItem) => {
       const resolved = await library.resolveItemPath(item.id);
@@ -325,7 +456,6 @@ export default function VitrineClient({
       } else if (entry.id === 'history') {
         void navigateToFolder('history', 'Historique');
       } else if (entry.isCategory) {
-        // Si on clique sur une catégorie depuis la recherche globale, reconstruire son vrai fil d'Ariane
         const indexed = library.indexById.get(entry.id);
         if (searchScope === 'global' && deferredSearch.trim() && indexed) {
           const fullCrumbs: BreadcrumbItem[] = [
@@ -448,7 +578,6 @@ export default function VitrineClient({
     userData.favorites,
   ]);
 
-  // Résultats filtrés (soit dans le dossier courant, soit en recherche globale sur l'index complet)
   const filteredEntries = useMemo<BrowseEntry[]>(() => {
     const q = deferredSearch.trim().toLowerCase();
 
@@ -494,9 +623,10 @@ export default function VitrineClient({
     userData.checked,
   ]);
 
+  const effectiveVisibleLimit = Math.max(visibleCount, gridColumns * 8);
   const displayedEntries = useMemo(
-    () => filteredEntries.slice(0, visibleCount),
-    [filteredEntries, visibleCount]
+    () => filteredEntries.slice(0, effectiveVisibleLimit),
+    [effectiveVisibleLimit, filteredEntries]
   );
 
   const topCategories = useMemo(
@@ -506,9 +636,14 @@ export default function VitrineClient({
 
   const activeRootId = breadcrumbs[1]?.id || 'root';
   const showLocateOnCards = isInFavoritesView || isGlobalSearchActive;
+  const compactCards = gridColumns >= 7 || (editMode && gridColumns >= 5);
 
   return (
-    <div className="min-h-screen bg-zinc-950 text-zinc-100">
+    <div
+      className={`bg-zinc-950 text-zinc-100 ${
+        editMode ? 'h-screen flex flex-col overflow-hidden' : 'min-h-screen'
+      } ${isResizingSplit ? 'select-none cursor-col-resize' : ''}`}
+    >
       <HeaderBar
         appVersion={updater.appVersion}
         isElectron={updater.isElectron}
@@ -528,6 +663,14 @@ export default function VitrineClient({
           setSettingsTab('cache');
           setShowSettingsModal(true);
         }}
+        gridColumns={gridColumns}
+        minGridColumns={MIN_GRID_COLUMNS}
+        maxGridColumns={MAX_GRID_COLUMNS}
+        onZoomIn={handleZoomIn}
+        onZoomOut={handleZoomOut}
+        onResetZoom={handleResetZoom}
+        editMode={editMode}
+        onToggleEditMode={() => setEditMode((prev) => !prev)}
         refreshing={refreshing}
         onRefreshDrive={handleRefreshDrive}
         onOpenSettings={() => {
@@ -545,133 +688,184 @@ export default function VitrineClient({
         onCancelPrefetchFolder={handleCancelPrefetchFolder}
       />
 
-      {/* Contenu principal pleine largeur */}
-      <main className="w-full px-4 sm:px-8 py-8 space-y-6">
-        {/* Bandeau d'état pour la recherche globale */}
-        {isGlobalSearchActive && (
-          <div className="flex flex-wrap items-center justify-between gap-3 bg-sky-950/25 border border-sky-500/30 rounded-2xl px-4 py-3 text-xs">
-            <div className="flex items-center gap-2 text-sky-200">
-              <Globe className="w-4 h-4 text-sky-400 shrink-0" />
-              <span>
-                Recherche globale pour <strong>« {deferredSearch} »</strong> :{' '}
-                <strong>{filteredEntries.length}</strong> résultat(s)
-                {library.libraryIndex
-                  ? ` sur ${library.libraryIndex.entries.length} éléments indexés`
-                  : ''}
-              </span>
-            </div>
+      {/* Zone de contenu : pleine largeur ou scindée redimensionnable en mode Édition */}
+      <div
+        ref={splitContainerRef}
+        className={editMode ? 'flex-1 min-h-0 flex overflow-hidden' : 'w-full'}
+      >
+        <div
+          ref={vitrinePaneRef}
+          className={
+            editMode
+              ? 'flex-1 min-w-0 h-full overflow-y-auto'
+              : 'w-full'
+          }
+        >
+          <main className="w-full px-4 sm:px-8 py-6 space-y-6">
+            {/* Bandeau d'état pour la recherche globale */}
+            {isGlobalSearchActive && (
+              <div className="flex flex-wrap items-center justify-between gap-3 bg-sky-950/25 border border-sky-500/30 rounded-2xl px-4 py-3 text-xs">
+                <div className="flex items-center gap-2 text-sky-200">
+                  <Globe className="w-4 h-4 text-sky-400 shrink-0" />
+                  <span>
+                    Recherche globale pour <strong>« {deferredSearch} »</strong>{' '}
+                    : <strong>{filteredEntries.length}</strong> résultat(s)
+                    {library.libraryIndex
+                      ? ` sur ${library.libraryIndex.entries.length} éléments indexés`
+                      : ''}
+                  </span>
+                </div>
 
-            {!library.libraryIndex && (
-              <button
-                type="button"
-                onClick={() => {
-                  setSettingsTab('cache');
-                  setShowSettingsModal(true);
-                }}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-sky-500 hover:bg-sky-400 text-zinc-950 font-semibold rounded-lg transition"
-              >
-                <Database className="w-3.5 h-3.5" />
-                {library.warmStatus?.running
-                  ? 'Indexation en cours...'
-                  : 'Indexer la bibliothèque'}
-              </button>
-            )}
-          </div>
-        )}
-
-        {isInHistoryView && !isGlobalSearchActive ? (
-          <HistoryView
-            checkedMap={userData.checked}
-            favoritesById={favoritesById}
-            indexById={library.indexById}
-            resolveItemPath={library.resolveItemPath}
-            search={deferredSearch}
-            locatingId={locatingId}
-            onOpenCheckedItem={handleOpenCheckedItem}
-            onLocateCheckedItem={(item) => void locateItemInTree(item.id)}
-            onRemoveCheck={(id) => void removeCheck(id)}
-          />
-        ) : loadingFolder ? (
-          <div className="py-24 flex flex-col items-center justify-center gap-3 text-zinc-400">
-            <Loader2 className="w-8 h-8 animate-spin text-sky-400" />
-            <span className="text-sm">Ouverture du dossier...</span>
-          </div>
-        ) : displayedEntries.length === 0 ? (
-          <div className="text-center py-20 text-zinc-500 space-y-3">
-            <p>
-              {!configured
-                ? 'Configure ta connexion Google Drive pour afficher ta bibliothèque 3D.'
-                : isGlobalSearchActive && !library.libraryIndex
-                ? library.warmStatus?.running
-                  ? `Indexation de la bibliothèque en cours (${library.warmStatus.indexedEntries} éléments trouvés)...`
-                  : 'Indexe ta bibliothèque une première fois pour activer la recherche globale.'
-                : isInFavoritesView
-                ? 'Aucun sous-dossier en favori pour le moment.'
-                : 'Aucun dossier trouvé à cet emplacement.'}
-            </p>
-            {!configured && (
-              <button
-                onClick={() => {
-                  setSettingsTab('drive');
-                  setShowSettingsModal(true);
-                }}
-                className="px-4 py-2 bg-sky-500 hover:bg-sky-400 text-zinc-950 font-semibold rounded-xl text-sm transition"
-              >
-                Configurer Google Drive
-              </button>
-            )}
-          </div>
-        ) : (
-          <>
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5 min-[2200px]:grid-cols-6 gap-6">
-              {displayedEntries.map((entry) => {
-                const pathLabel = showLocateOnCards
-                  ? library.getPathLabel(entry.id) ||
-                    favoritesById.get(entry.id)?.parentName ||
-                    undefined
-                  : undefined;
-
-                return (
-                  <EntryCard
-                    key={entry.id}
-                    entry={entry}
-                    isInFavoritesView={isInFavoritesView}
-                    favoriteEntry={favoritesById.get(entry.id)}
-                    checkedInfo={userData.checked[entry.id]}
-                    checkedCount={getCheckedCountForFolder(entry.id)}
-                    pathLabel={pathLabel}
-                    highlighted={highlightedEntryId === entry.id}
-                    onSelect={handleEntryClick}
-                    onRemoveFavorite={removeFavorite}
-                    onLocate={
-                      showLocateOnCards
-                        ? (e) => void locateItemInTree(e.id)
-                        : undefined
-                    }
-                    onPrefetchFolder={cache.schedulePrefetchFolder}
-                    onPrefetchModel={cache.schedulePrefetchModel}
-                    onCancelPrefetch={cache.cancelPrefetch}
-                  />
-                );
-              })}
-            </div>
-
-            {visibleCount < filteredEntries.length && (
-              <div className="flex justify-center pt-4">
-                <button
-                  onClick={() =>
-                    setVisibleCount((prev) => prev + ITEMS_PER_PAGE)
-                  }
-                  className="px-6 py-2.5 bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-zinc-200 rounded-xl text-sm font-medium transition"
-                >
-                  Afficher plus ({filteredEntries.length - visibleCount}{' '}
-                  restants)
-                </button>
+                {!library.libraryIndex && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSettingsTab('cache');
+                      setShowSettingsModal(true);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-sky-500 hover:bg-sky-400 text-zinc-950 font-semibold rounded-lg transition"
+                  >
+                    <Database className="w-3.5 h-3.5" />
+                    {library.warmStatus?.running
+                      ? 'Indexation en cours...'
+                      : 'Indexer la bibliothèque'}
+                  </button>
+                )}
               </div>
             )}
+
+            {isInHistoryView && !isGlobalSearchActive ? (
+              <HistoryView
+                checkedMap={userData.checked}
+                favoritesById={favoritesById}
+                indexById={library.indexById}
+                resolveItemPath={library.resolveItemPath}
+                search={deferredSearch}
+                locatingId={locatingId}
+                onOpenCheckedItem={handleOpenCheckedItem}
+                onLocateCheckedItem={(item) => void locateItemInTree(item.id)}
+                onRemoveCheck={(id) => void removeCheck(id)}
+              />
+            ) : loadingFolder ? (
+              <div className="py-24 flex flex-col items-center justify-center gap-3 text-zinc-400">
+                <Loader2 className="w-8 h-8 animate-spin text-sky-400" />
+                <span className="text-sm">Ouverture du dossier...</span>
+              </div>
+            ) : displayedEntries.length === 0 ? (
+              <div className="text-center py-20 text-zinc-500 space-y-3">
+                <p>
+                  {!configured
+                    ? 'Configure ta connexion Google Drive pour afficher ta bibliothèque 3D.'
+                    : isGlobalSearchActive && !library.libraryIndex
+                    ? library.warmStatus?.running
+                      ? `Indexation de la bibliothèque en cours (${library.warmStatus.indexedEntries} éléments trouvés)...`
+                      : 'Indexe ta bibliothèque une première fois pour activer la recherche globale.'
+                    : isInFavoritesView
+                    ? 'Aucun sous-dossier en favori pour le moment.'
+                    : 'Aucun dossier trouvé à cet emplacement.'}
+                </p>
+                {!configured && (
+                  <button
+                    onClick={() => {
+                      setSettingsTab('drive');
+                      setShowSettingsModal(true);
+                    }}
+                    className="px-4 py-2 bg-sky-500 hover:bg-sky-400 text-zinc-950 font-semibold rounded-xl text-sm transition"
+                  >
+                    Configurer Google Drive
+                  </button>
+                )}
+              </div>
+            ) : (
+              <>
+                <div
+                  style={{
+                    gridTemplateColumns: `repeat(${gridColumns}, minmax(0, 1fr))`,
+                  }}
+                  className={`grid ${compactCards ? 'gap-3.5' : 'gap-6'}`}
+                >
+                  {displayedEntries.map((entry) => {
+                    const pathLabel = showLocateOnCards
+                      ? library.getPathLabel(entry.id) ||
+                        favoritesById.get(entry.id)?.parentName ||
+                        undefined
+                      : undefined;
+
+                    return (
+                      <EntryCard
+                        key={entry.id}
+                        entry={entry}
+                        isInFavoritesView={isInFavoritesView}
+                        favoriteEntry={favoritesById.get(entry.id)}
+                        checkedInfo={userData.checked[entry.id]}
+                        checkedCount={getCheckedCountForFolder(entry.id)}
+                        pathLabel={pathLabel}
+                        highlighted={highlightedEntryId === entry.id}
+                        compact={compactCards}
+                        onSelect={handleEntryClick}
+                        onRemoveFavorite={removeFavorite}
+                        onLocate={
+                          showLocateOnCards
+                            ? (e) => void locateItemInTree(e.id)
+                            : undefined
+                        }
+                        onPrefetchFolder={cache.schedulePrefetchFolder}
+                        onPrefetchModel={cache.schedulePrefetchModel}
+                        onCancelPrefetch={cache.cancelPrefetch}
+                      />
+                    );
+                  })}
+                </div>
+
+                {effectiveVisibleLimit < filteredEntries.length && (
+                  <div className="flex justify-center pt-4">
+                    <button
+                      onClick={() =>
+                        setVisibleCount(
+                          (prev) =>
+                            Math.max(prev, effectiveVisibleLimit) +
+                            Math.max(ITEMS_PER_PAGE, gridColumns * 8)
+                        )
+                      }
+                      className="px-6 py-2.5 bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-zinc-200 rounded-xl text-sm font-medium transition"
+                    >
+                      Afficher plus (
+                      {filteredEntries.length - effectiveVisibleLimit} restants)
+                    </button>
+                  </div>
+                )}
+              </>
+            )}
+          </main>
+        </div>
+
+        {/* Séparateur redimensionnable + Panneau Éditeur Google Drive à droite */}
+        {editMode && (
+          <>
+            <div
+              onMouseDown={startSplitResize}
+              title="Glisser pour redimensionner la vitrine et l'éditeur Drive"
+              className={`w-1.5 cursor-col-resize shrink-0 flex items-center justify-center transition ${
+                isResizingSplit
+                  ? 'bg-sky-500'
+                  : 'bg-zinc-800 hover:bg-sky-500/80'
+              }`}
+            >
+              <div className="w-0.5 h-10 rounded-full bg-zinc-500/70" />
+            </div>
+
+            <div
+              style={{ width: `${editorWidthPercent}%` }}
+              className="shrink-0 h-full min-w-[300px]"
+            >
+              <DriveEditorPanel
+                onClose={() => setEditMode(false)}
+                onSyncVitrine={() => void handleRefreshDrive()}
+              />
+            </div>
           </>
         )}
-      </main>
+      </div>
 
       {showSettingsModal && (
         <SettingsModal

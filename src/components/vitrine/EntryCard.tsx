@@ -23,6 +23,7 @@ interface EntryCardProps {
   checkedCount: number;
   pathLabel?: string;
   highlighted?: boolean;
+  compact?: boolean;
   onSelect: (entry: BrowseEntry) => void;
   onRemoveFavorite: (targetId: string) => void;
   onLocate?: (entry: BrowseEntry) => void;
@@ -39,6 +40,7 @@ const EntryCard = memo(function EntryCard({
   checkedCount,
   pathLabel,
   highlighted = false,
+  compact = false,
   onSelect,
   onRemoveFavorite,
   onLocate,
@@ -165,7 +167,7 @@ const EntryCard = memo(function EntryCard({
         )}
       </div>
 
-      <div className="p-4 flex flex-col gap-2">
+      <div className={compact ? 'p-2.5 flex flex-col gap-1.5' : 'p-4 flex flex-col gap-2'}>
         {pathLabel && (
           <p
             title={pathLabel}
@@ -178,7 +180,9 @@ const EntryCard = memo(function EntryCard({
 
         <div className="flex items-center justify-between gap-2">
           <h2
-            className={`font-semibold text-base truncate transition ${
+            className={`font-semibold truncate transition ${
+              compact ? 'text-xs' : 'text-base'
+            } ${
               isFavFolder
                 ? 'text-amber-300 group-hover:text-amber-200'
                 : isHistoryFolder

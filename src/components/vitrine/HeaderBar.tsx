@@ -20,6 +20,9 @@ import {
   Globe,
   History,
   Database,
+  ZoomIn,
+  ZoomOut,
+  PanelRight,
 } from 'lucide-react';
 
 interface HeaderBarProps {
@@ -38,6 +41,14 @@ interface HeaderBarProps {
   onSearchChange: (value: string) => void;
   onSearchScopeChange: (scope: SearchScope) => void;
   onOpenCacheSettings: () => void;
+  gridColumns: number;
+  minGridColumns: number;
+  maxGridColumns: number;
+  onZoomIn: () => void;
+  onZoomOut: () => void;
+  onResetZoom: () => void;
+  editMode: boolean;
+  onToggleEditMode: () => void;
   refreshing: boolean;
   onRefreshDrive: () => void;
   onOpenSettings: () => void;
@@ -72,6 +83,14 @@ const HeaderBar = memo(function HeaderBar({
   onSearchChange,
   onSearchScopeChange,
   onOpenCacheSettings,
+  gridColumns,
+  minGridColumns,
+  maxGridColumns,
+  onZoomIn,
+  onZoomOut,
+  onResetZoom,
+  editMode,
+  onToggleEditMode,
   refreshing,
   onRefreshDrive,
   onOpenSettings,
@@ -230,6 +249,54 @@ const HeaderBar = memo(function HeaderBar({
                 )}
               </>
             )}
+
+            {/* Contrôle de zoom de la grille (- / N col / +) */}
+            <div
+              title="Zoom de la vitrine (ou Ctrl + Molette sur la grille)"
+              className="flex items-center bg-zinc-900 border border-zinc-800 rounded-xl overflow-hidden shrink-0"
+            >
+              <button
+                type="button"
+                onClick={onZoomOut}
+                disabled={gridColumns >= maxGridColumns}
+                title="Dézoomer (afficher plus d'éléments par ligne)"
+                className="p-2 hover:bg-zinc-800 text-zinc-300 transition disabled:opacity-35"
+              >
+                <ZoomOut className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={onResetZoom}
+                title="Réinitialiser le zoom par défaut (6 colonnes)"
+                className="px-1.5 py-2 text-[11px] font-mono text-zinc-400 hover:text-zinc-100 transition min-w-[42px] text-center"
+              >
+                {gridColumns} col
+              </button>
+              <button
+                type="button"
+                onClick={onZoomIn}
+                disabled={gridColumns <= minGridColumns}
+                title="Zoomer (agrandir les cartes)"
+                className="p-2 hover:bg-zinc-800 text-zinc-300 transition disabled:opacity-35"
+              >
+                <ZoomIn className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Bouton Mode Édition (split-screen arborescence Google Drive à droite) */}
+            <button
+              type="button"
+              onClick={onToggleEditMode}
+              title="Ouvrir / fermer l'éditeur d'arborescence Google Drive sur la droite"
+              className={`flex items-center gap-1.5 px-3 py-2 border rounded-xl text-xs font-medium transition shrink-0 ${
+                editMode
+                  ? 'bg-amber-400 text-zinc-950 border-amber-300 font-semibold'
+                  : 'bg-zinc-900 hover:bg-zinc-800 border-zinc-800 text-zinc-300'
+              }`}
+            >
+              <PanelRight className="w-4 h-4" />
+              <span className="hidden md:inline">Éditer</span>
+            </button>
 
             <button
               onClick={onRefreshDrive}
