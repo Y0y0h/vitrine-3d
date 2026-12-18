@@ -1,4 +1,4 @@
-import { getDriveClient, withDriveRetry } from './drive';
+import { getDriveClient, resolveDriveItemPath, withDriveRetry } from './drive';
 import {
   getDriveConfig,
   getDriveConfigVersion,
@@ -219,11 +219,33 @@ export async function updateUserMetadata(
     } else if (payload.action === 'removeFavorite') {
       current.favorites = current.favorites.filter((f) => f.id !== payload.id);
     } else if (payload.action === 'setCheck') {
+      const mergedAncestors = new Set<string>(
+        (Array.isArray(payload.ancestorIds) ? payload.ancestorIds : []).filter(
+          (id) => id && id !== 'root' && id !== 'favorites' && id !== 'history'
+        )
+      );
+      mergedAncestors.add(payload.id);
+
+      // Garantir côté serveur que toute la chaîne d'ancêtres jusqu'à la racine Drive est présente
+      try {
+        const resolved = await resolveDriveItemPath(payload.id);
+        if (resolved) {
+          for (const pid of resolved.pathIds) {
+            mergedAncestors.add(pid);
+          }
+          if (resolved.parentModel) {
+            mergedAncestors.add(resolved.parentModel.id);
+          }
+        }
+      } catch {
+        // continuer avec les ancêtres fournis par le client si Drive indisponible
+      }
+
       current.checked[payload.id] = {
         id: payload.id,
         name: payload.name,
         date: payload.date,
-        ancestorIds: payload.ancestorIds,
+        ancestorIds: Array.from(mergedAncestors),
         comment: payload.comment?.trim() || undefined,
       };
     } else if (payload.action === 'removeCheck') {
@@ -238,4 +260,92 @@ export async function updateUserMetadata(
   const resultPromise = writeQueue.then(run, run);
   writeQueue = resultPromise.catch(() => {});
   return resultPromise;
+}
+
+// Répare automatiquement les anciens checks (ex: cochés depuis Favoris avant v2.1)
+// dont les ancestorIds ne remontent pas jusqu'à une rubrique racine de la vitrine.
+export async function ensureCheckedAncestorsComplete(
+  data: UserMetadata,
+  rootEntryIds: string[]
+): Promise<UserMetadata> {
+  if (!isDriveConfigured() || rootEntryIds.length === 0) {
+    return data;
+  }
+
+  const rootIdSet = new Set(rootEntryIds);
+  const itemsToRepair = Object.values(data.checked).filter((item) => {
+    if (rootIdSet.has(item.id)) return false;
+    const ancestors = Array.isArray(item.ancestorIds) ? item.ancestorIds : [];
+    return !ancestors.some((id) => rootIdSet.has(id));
+  });
+
+  if (itemsToRepair.length === 0) {
+    return data;
+  }
+
+  let modified = false;
+  const nextChecked: Record<string, CheckedItem> = { ...data.checked };
+
+  await Promise.all(
+    itemsToRepair.map(async (item) => {
+      try {
+        const resolved = await resolveDriveItemPath(item.id);
+        if (!resolved || resolved.pathIds.length === 0) return;
+
+        const merged = new Set<string>(
+          (Array.isArray(item.ancestorIds) ? item.ancestorIds : []).filter(
+            (id) =>
+              id && id !== 'root' && id !== 'favorites' && id !== 'history'
+          )
+        );
+        for (const pid of resolved.pathIds) {
+          merged.add(pid);
+        }
+        if (resolved.parentModel) {
+          merged.add(resolved.parentModel.id);
+        }
+        merged.add(item.id);
+
+        const nextAncestors = Array.from(merged);
+        const prevAncestors = Array.isArray(item.ancestorIds)
+          ? item.ancestorIds
+          : [];
+        if (
+          nextAncestors.length !== prevAncestors.length ||
+          nextAncestors.some((id) => !prevAncestors.includes(id))
+        ) {
+          nextChecked[item.id] = {
+            ...item,
+            ancestorIds: nextAncestors,
+          };
+          modified = true;
+        }
+      } catch (err) {
+        console.error(`Erreur réparation ancêtres pour ${item.id}:`, err);
+      }
+    })
+  );
+
+  if (!modified) {
+    return data;
+  }
+
+  const repaired: UserMetadata = {
+    favorites: [...data.favorites],
+    checked: nextChecked,
+  };
+
+  // Persiste la réparation sur Google Drive (une seule fois) via la file d'écriture
+  try {
+    const saveOp = async () => {
+      await saveUserMetadata(repaired);
+    };
+    const p = writeQueue.then(saveOp, saveOp);
+    writeQueue = p.catch(() => {});
+    await p;
+  } catch (err) {
+    console.error('Erreur sauvegarde réparation ancêtres:', err);
+  }
+
+  return repaired;
 }

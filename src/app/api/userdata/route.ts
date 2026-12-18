@@ -1,9 +1,21 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getUserMetadata, updateUserMetadata } from '@/lib/userData';
+import { getCachedFolderChildren } from '@/lib/drive';
+import {
+  ensureCheckedAncestorsComplete,
+  getUserMetadata,
+  updateUserMetadata,
+} from '@/lib/userData';
 
 export async function GET() {
   try {
-    const data = await getUserMetadata(true);
+    const [rawData, rootData] = await Promise.all([
+      getUserMetadata(true),
+      getCachedFolderChildren(),
+    ]);
+    const data = await ensureCheckedAncestorsComplete(
+      rawData,
+      rootData.entries.map((e) => e.id)
+    );
     return NextResponse.json(data);
   } catch (error) {
     console.error('Erreur lecture _vitrine_data.json:', error);

@@ -584,6 +584,7 @@ export default function VitrineClient({
             checkedMap={userData.checked}
             favoritesById={favoritesById}
             indexById={library.indexById}
+            resolveItemPath={library.resolveItemPath}
             search={deferredSearch}
             locatingId={locatingId}
             onOpenCheckedItem={handleOpenCheckedItem}

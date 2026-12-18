@@ -1,5 +1,8 @@
 import { getCachedFolderChildren } from '@/lib/drive';
-import { getUserMetadata } from '@/lib/userData';
+import {
+  ensureCheckedAncestorsComplete,
+  getUserMetadata,
+} from '@/lib/userData';
 import { isDriveConfigured } from '@/lib/localConfig';
 import VitrineClient from '@/components/VitrineClient';
 
@@ -19,10 +22,15 @@ export default async function HomePage() {
   }
 
   try {
-    const [rootData, userData] = await Promise.all([
+    const [rootData, rawUserData] = await Promise.all([
       getCachedFolderChildren(),
       getUserMetadata(),
     ]);
+
+    const userData = await ensureCheckedAncestorsComplete(
+      rawUserData,
+      rootData.entries.map((e) => e.id)
+    );
 
     return (
       <VitrineClient

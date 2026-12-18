@@ -1,7 +1,7 @@
 'use client';
 
-import { useMemo } from 'react';
-import type { LibraryIndexEntry } from '@/lib/drive';
+import { useEffect, useMemo, useState } from 'react';
+import type { LibraryIndexEntry, ResolvedItemPath } from '@/lib/drive';
 import type { CheckedItem, FavoriteItem } from '@/lib/userData';
 import { formatDisplayDate } from '@/types/vitrine';
 import {
@@ -19,6 +19,7 @@ interface HistoryViewProps {
   checkedMap: Record<string, CheckedItem>;
   favoritesById: Map<string, FavoriteItem>;
   indexById: Map<string, LibraryIndexEntry>;
+  resolveItemPath: (itemId: string) => Promise<ResolvedItemPath | null>;
   search: string;
   locatingId: string | null;
   onOpenCheckedItem: (item: CheckedItem) => void;
@@ -30,19 +31,56 @@ export default function HistoryView({
   checkedMap,
   favoritesById,
   indexById,
+  resolveItemPath,
   search,
   locatingId,
   onOpenCheckedItem,
   onLocateCheckedItem,
   onRemoveCheck,
 }: HistoryViewProps) {
+  const [resolvedMap, setResolvedMap] = useState<
+    Record<string, ResolvedItemPath | null>
+  >({});
+
+  // Résout automatiquement le chemin réel des éléments cochés absents de l'index (ex: sous-dossiers internes)
+  useEffect(() => {
+    let active = true;
+    const missing = Object.values(checkedMap).filter(
+      (item) => !indexById.get(item.id) && !(item.id in resolvedMap)
+    );
+    if (missing.length === 0) return;
+
+    Promise.all(
+      missing.map(async (item) => {
+        const res = await resolveItemPath(item.id);
+        return [item.id, res] as const;
+      })
+    ).then((results) => {
+      if (!active) return;
+      const updates: Record<string, ResolvedItemPath | null> = {};
+      for (const [id, res] of results) {
+        updates[id] = res;
+      }
+      if (Object.keys(updates).length > 0) {
+        setResolvedMap((prev) => ({ ...prev, ...updates }));
+      }
+    });
+
+    return () => {
+      active = false;
+    };
+  }, [checkedMap, indexById, resolveItemPath, resolvedMap]);
+
   const sortedItems = useMemo(() => {
     const q = search.trim().toLowerCase();
     const items = Object.values(checkedMap);
 
     const enriched = items.map((item) => {
-      // Chercher une entrée dans l'index (soit l'item lui-même, soit un de ses ancêtres modèle)
+      const resolved = resolvedMap[item.id];
       let indexedEntry = indexById.get(item.id);
+      if (!indexedEntry && resolved?.parentModel) {
+        indexedEntry = indexById.get(resolved.parentModel.id);
+      }
       if (!indexedEntry && Array.isArray(item.ancestorIds)) {
         for (let i = item.ancestorIds.length - 1; i >= 0; i--) {
           const candidate = indexById.get(item.ancestorIds[i]);
@@ -54,10 +92,15 @@ export default function HistoryView({
       }
 
       const fav = favoritesById.get(item.id);
-      const coverImageId = fav?.coverImageId || indexedEntry?.coverImageId;
+      const coverImageId =
+        fav?.coverImageId ||
+        resolved?.parentModel?.coverImageId ||
+        indexedEntry?.coverImageId;
 
       let pathText = '';
-      if (indexedEntry) {
+      if (resolved && resolved.pathLabels.length > 0) {
+        pathText = resolved.pathLabels.join(' › ');
+      } else if (indexedEntry) {
         const parts = [...indexedEntry.pathLabels];
         if (indexedEntry.id !== item.id) {
           parts.push(indexedEntry.displayName);
@@ -79,7 +122,7 @@ export default function HistoryView({
       : enriched;
 
     return filtered.sort((a, b) => b.item.date.localeCompare(a.item.date));
-  }, [checkedMap, favoritesById, indexById, search]);
+  }, [checkedMap, favoritesById, indexById, resolvedMap, search]);
 
   const currentMonthPrefix = new Date().toISOString().slice(0, 7);
   const thisMonthCount = useMemo(
