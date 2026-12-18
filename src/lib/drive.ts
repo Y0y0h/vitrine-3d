@@ -1,35 +1,115 @@
 import { google, drive_v3 } from 'googleapis';
 import {
   getDriveConfig,
+  getDriveConfigVersion,
   isDriveConfigured,
   readJsonCache,
   writeJsonCache,
 } from './localConfig';
 
 const SCOPES = ['https://www.googleapis.com/auth/drive'];
+const DRIVE_CONCURRENCY = 8;
 
-export function getDriveClient(): drive_v3.Drive {
+// Singleton GoogleAuth + client Drive (réutilise le token OAuth sans renégociation à chaque requête)
+function createGoogleAuth() {
   const cfg = getDriveConfig();
-  const auth = new google.auth.GoogleAuth({
+  return new google.auth.GoogleAuth({
     credentials: {
       client_email: cfg.clientEmail,
       private_key: cfg.privateKey,
     },
     scopes: SCOPES,
   });
-  return google.drive({ version: 'v3', auth });
+}
+
+let cachedAuth: ReturnType<typeof createGoogleAuth> | null = null;
+let cachedDrive: drive_v3.Drive | null = null;
+let cachedAuthVersion = -1;
+
+// Déduplication des requêtes en vol (ex: prefetch au survol + clic simultané)
+const inFlightBrowse = new Map<string, Promise<FolderBrowseResult>>();
+const inFlightModel = new Map<string, Promise<ModelDetails>>();
+
+function getGoogleAuth() {
+  const version = getDriveConfigVersion();
+  if (cachedAuth && cachedAuthVersion === version) {
+    return cachedAuth;
+  }
+  const auth = createGoogleAuth();
+  cachedAuth = auth;
+  cachedDrive = google.drive({ version: 'v3', auth });
+  cachedAuthVersion = version;
+  return auth;
+}
+
+export function getDriveClient(): drive_v3.Drive {
+  getGoogleAuth();
+  return cachedDrive!;
 }
 
 export async function getDriveAccessToken(): Promise<string | null | undefined> {
-  const cfg = getDriveConfig();
-  const auth = new google.auth.GoogleAuth({
-    credentials: {
-      client_email: cfg.clientEmail,
-      private_key: cfg.privateKey,
-    },
-    scopes: SCOPES,
-  });
+  const auth = getGoogleAuth();
   return auth.getAccessToken();
+}
+
+// Exécute des promesses avec une limite de concurrence adaptée à l'API Google Drive
+async function mapWithConcurrency<T, R>(
+  items: T[],
+  limit: number,
+  worker: (item: T, index: number) => Promise<R>
+): Promise<R[]> {
+  if (items.length === 0) return [];
+  const results = new Array<R>(items.length);
+  let nextIndex = 0;
+
+  async function runWorker() {
+    while (nextIndex < items.length) {
+      const currentIndex = nextIndex++;
+      results[currentIndex] = await worker(items[currentIndex], currentIndex);
+    }
+  }
+
+  const workerCount = Math.min(limit, items.length);
+  await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
+  return results;
+}
+
+// Retry automatique avec backoff exponentiel sur rate-limit Google Drive (429/403/5xx)
+export async function withDriveRetry<T>(
+  fn: () => Promise<T>,
+  maxRetries = 3
+): Promise<T> {
+  let attempt = 0;
+  while (true) {
+    try {
+      return await fn();
+    } catch (err: unknown) {
+      const status =
+        (err as { code?: number; status?: number; response?: { status?: number } })
+          ?.response?.status ??
+        (err as { code?: number; status?: number })?.code ??
+        (err as { status?: number })?.status;
+
+      const isRetryable =
+        status === 429 ||
+        status === 500 ||
+        status === 502 ||
+        status === 503 ||
+        status === 504 ||
+        (status === 403 &&
+          String((err as Error)?.message || '')
+            .toLowerCase()
+            .includes('rate'));
+
+      if (!isRetryable || attempt >= maxRetries) {
+        throw err;
+      }
+
+      const delayMs = 300 * Math.pow(2, attempt) + Math.floor(Math.random() * 150);
+      attempt += 1;
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+    }
+  }
 }
 
 export interface DriveItem {
@@ -107,20 +187,24 @@ function parseFolderName(rawName: string): {
 
 async function listAllChildren(
   drive: drive_v3.Drive,
-  folderId: string
+  folderId: string,
+  fields = 'nextPageToken, files(id, name, mimeType, size)'
 ): Promise<drive_v3.Schema$File[]> {
   const allFiles: drive_v3.Schema$File[] = [];
   let pageToken: string | undefined = undefined;
 
   do {
-    const res: { data: drive_v3.Schema$FileList } = await drive.files.list({
-      q: `'${folderId}' in parents and trashed = false`,
-      fields: 'nextPageToken, files(id, name, mimeType, size)',
-      pageSize: 1000,
-      pageToken,
-      supportsAllDrives: true,
-      includeItemsFromAllDrives: true,
-    });
+    const currentToken: string | undefined = pageToken;
+    const res: { data: drive_v3.Schema$FileList } = await withDriveRetry(() =>
+      drive.files.list({
+        q: `'${folderId}' in parents and trashed = false`,
+        fields,
+        pageSize: 1000,
+        pageToken: currentToken,
+        supportsAllDrives: true,
+        includeItemsFromAllDrives: true,
+      })
+    );
 
     if (res.data.files) {
       allFiles.push(...res.data.files);
@@ -133,12 +217,32 @@ async function listAllChildren(
   );
 }
 
+// Requête légère (1 seule page, uniquement images + sous-dossiers) pour trouver rapidement une couverture
+async function listCoverCandidates(
+  drive: drive_v3.Drive,
+  folderId: string
+): Promise<drive_v3.Schema$File[]> {
+  const res = await withDriveRetry(() =>
+    drive.files.list({
+      q: `'${folderId}' in parents and trashed = false and (mimeType contains 'image/' or mimeType = 'application/vnd.google-apps.folder')`,
+      fields: 'files(id, name, mimeType)',
+      pageSize: 100,
+      supportsAllDrives: true,
+      includeItemsFromAllDrives: true,
+    })
+  );
+
+  return (res.data.files || []).filter(
+    (f) => f.id && f.name && !f.name.startsWith('_vitrine_data')
+  );
+}
+
 // Recherche une image de couverture (directe ou au premier sous-niveau)
 async function findCoverImage(
   drive: drive_v3.Drive,
   folderId: string
 ): Promise<string | undefined> {
-  const children = await listAllChildren(drive, folderId);
+  const children = await listCoverCandidates(drive, folderId);
 
   const directImg = children.find(
     (f) =>
@@ -154,7 +258,7 @@ async function findCoverImage(
     );
 
   for (const sub of subFolders.slice(0, 4)) {
-    const subChildren = await listAllChildren(drive, sub.id!);
+    const subChildren = await listCoverCandidates(drive, sub.id!);
     const subImg = subChildren.find(
       (f) =>
         f.mimeType !== 'application/vnd.google-apps.folder' &&
@@ -166,7 +270,7 @@ async function findCoverImage(
   return undefined;
 }
 
-// Charge le contenu d'un dossier de navigation (avec cache disque persistant)
+// Charge le contenu d'un dossier de navigation (avec cache RAM + SSD et déduplication en vol)
 async function fetchFolderEntries(folderId: string): Promise<FolderBrowseResult> {
   const cacheKey = `browse_${folderId}`;
   const cached = readJsonCache<FolderBrowseResult>(cacheKey);
@@ -174,41 +278,86 @@ async function fetchFolderEntries(folderId: string): Promise<FolderBrowseResult>
     return cached;
   }
 
-  const drive = getDriveClient();
-  const children = await listAllChildren(drive, folderId);
+  const existing = inFlightBrowse.get(folderId);
+  if (existing) {
+    return existing;
+  }
 
-  const folders = children
-    .filter((f) => f.mimeType === 'application/vnd.google-apps.folder')
-    .sort((a, b) =>
-      (a.name || '').localeCompare(b.name || '', 'fr', { numeric: true })
+  const promise = (async () => {
+    const drive = getDriveClient();
+    const res = await withDriveRetry(() =>
+      drive.files.list({
+        q: `'${folderId}' in parents and mimeType = 'application/vnd.google-apps.folder' and trashed = false`,
+        fields: 'nextPageToken, files(id, name, mimeType)',
+        pageSize: 1000,
+        supportsAllDrives: true,
+        includeItemsFromAllDrives: true,
+      })
     );
 
-  const entries: BrowseEntry[] = await Promise.all(
-    folders.map(async (folder) => {
-      const rawName = folder.name!;
-      const { displayName, isCategory } = parseFolderName(rawName);
-      const coverImageId = await findCoverImage(drive, folder.id!);
-
-      return {
-        id: folder.id!,
-        rawName,
-        displayName,
-        isCategory,
-        coverImageId,
-      };
-    })
-  );
-
-  entries.sort((a, b) => {
-    if (a.isCategory !== b.isCategory) {
-      return a.isCategory ? -1 : 1;
+    const folders: drive_v3.Schema$File[] = [...(res.data.files || [])];
+    let pageToken: string | undefined = res.data.nextPageToken || undefined;
+    while (pageToken) {
+      const currentToken: string | undefined = pageToken;
+      const nextRes: { data: drive_v3.Schema$FileList } = await withDriveRetry(
+        () =>
+          drive.files.list({
+            q: `'${folderId}' in parents and mimeType = 'application/vnd.google-apps.folder' and trashed = false`,
+            fields: 'nextPageToken, files(id, name, mimeType)',
+            pageSize: 1000,
+            pageToken: currentToken,
+            supportsAllDrives: true,
+            includeItemsFromAllDrives: true,
+          })
+      );
+      if (nextRes.data.files) {
+        folders.push(...nextRes.data.files);
+      }
+      pageToken = nextRes.data.nextPageToken || undefined;
     }
-    return a.rawName.localeCompare(b.rawName, 'fr', { numeric: true });
-  });
 
-  const result: FolderBrowseResult = { folderId, entries };
-  writeJsonCache(cacheKey, result);
-  return result;
+    const validFolders = folders
+      .filter((f) => f.id && f.name && !f.name.startsWith('_vitrine_data'))
+      .sort((a, b) =>
+        (a.name || '').localeCompare(b.name || '', 'fr', { numeric: true })
+      );
+
+    const entries: BrowseEntry[] = await mapWithConcurrency(
+      validFolders,
+      DRIVE_CONCURRENCY,
+      async (folder) => {
+        const rawName = folder.name!;
+        const { displayName, isCategory } = parseFolderName(rawName);
+        const coverImageId = await findCoverImage(drive, folder.id!);
+
+        return {
+          id: folder.id!,
+          rawName,
+          displayName,
+          isCategory,
+          coverImageId,
+        };
+      }
+    );
+
+    entries.sort((a, b) => {
+      if (a.isCategory !== b.isCategory) {
+        return a.isCategory ? -1 : 1;
+      }
+      return a.rawName.localeCompare(b.rawName, 'fr', { numeric: true });
+    });
+
+    const result: FolderBrowseResult = { folderId, entries };
+    writeJsonCache(cacheKey, result);
+    return result;
+  })();
+
+  inFlightBrowse.set(folderId, promise);
+  try {
+    return await promise;
+  } finally {
+    inFlightBrowse.delete(folderId);
+  }
 }
 
 // Construit récursivement l'arborescence d'un modèle 3D
@@ -262,10 +411,10 @@ async function buildFolderTree(
     a.name.localeCompare(b.name, 'fr', { numeric: true })
   );
 
-  const subFolders = await Promise.all(
-    subFolderRaw.map((sub) =>
-      buildFolderTree(drive, sub.id, sub.name, allImagesCollector)
-    )
+  const subFolders = await mapWithConcurrency(
+    subFolderRaw,
+    DRIVE_CONCURRENCY,
+    (sub) => buildFolderTree(drive, sub.id, sub.name, allImagesCollector)
   );
 
   const subFilesCount = subFolders.reduce(
@@ -301,44 +450,60 @@ export async function getCachedModelDetails(
     return cached;
   }
 
-  const drive = getDriveClient();
-  const meta = await drive.files.get({
-    fileId: modelId,
-    fields: 'id, name, description',
-    supportsAllDrives: true,
-  });
+  const existing = inFlightModel.get(modelId);
+  if (existing) {
+    return existing;
+  }
 
-  const modelName = meta.data.name || 'Modèle 3D';
-  const allImages: DriveItem[] = [];
+  const promise = (async () => {
+    const drive = getDriveClient();
+    const meta = await withDriveRetry(() =>
+      drive.files.get({
+        fileId: modelId,
+        fields: 'id, name, description',
+        supportsAllDrives: true,
+      })
+    );
 
-  const rootNode = await buildFolderTree(drive, modelId, modelName, allImages);
+    const modelName = meta.data.name || 'Modèle 3D';
+    const allImages: DriveItem[] = [];
 
-  const folderTree: FolderNode[] =
-    rootNode.files.length > 0
-      ? [
-          {
-            id: rootNode.id,
-            name: 'Fichiers principaux',
-            files: rootNode.files,
-            images: rootNode.images,
-            subFolders: [],
-            totalFilesCount: rootNode.files.length,
-          },
-          ...rootNode.subFolders,
-        ]
-      : rootNode.subFolders;
+    const rootNode = await buildFolderTree(drive, modelId, modelName, allImages);
 
-  const details: ModelDetails = {
-    id: modelId,
-    name: parseFolderName(modelName).displayName,
-    description: meta.data.description || undefined,
-    images: allImages,
-    folderTree,
-    totalStlCount: countStlInTree(folderTree),
-  };
+    const folderTree: FolderNode[] =
+      rootNode.files.length > 0
+        ? [
+            {
+              id: rootNode.id,
+              name: 'Fichiers principaux',
+              files: rootNode.files,
+              images: rootNode.images,
+              subFolders: [],
+              totalFilesCount: rootNode.files.length,
+            },
+            ...rootNode.subFolders,
+          ]
+        : rootNode.subFolders;
 
-  writeJsonCache(cacheKey, details);
-  return details;
+    const details: ModelDetails = {
+      id: modelId,
+      name: parseFolderName(modelName).displayName,
+      description: meta.data.description || undefined,
+      images: allImages,
+      folderTree,
+      totalStlCount: countStlInTree(folderTree),
+    };
+
+    writeJsonCache(cacheKey, details);
+    return details;
+  })();
+
+  inFlightModel.set(modelId, promise);
+  try {
+    return await promise;
+  } finally {
+    inFlightModel.delete(modelId);
+  }
 }
 
 export async function getCachedFolderChildren(
@@ -347,7 +512,8 @@ export async function getCachedFolderChildren(
   if (!isDriveConfigured()) {
     return { folderId: 'unconfigured', entries: [] };
   }
-  const targetId = folderId || getDriveConfig().folderId;
+  const targetId =
+    !folderId || folderId === 'root' ? getDriveConfig().folderId : folderId;
   if (!targetId) {
     return { folderId: 'root', entries: [] };
   }

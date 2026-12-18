@@ -1,5 +1,18 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { updateUserMetadata } from '@/lib/userData';
+import { getUserMetadata, updateUserMetadata } from '@/lib/userData';
+
+export async function GET() {
+  try {
+    const data = await getUserMetadata(true);
+    return NextResponse.json(data);
+  } catch (error) {
+    console.error('Erreur lecture _vitrine_data.json:', error);
+    return new NextResponse(
+      'Erreur lors de la lecture sur Google Drive',
+      { status: 500 }
+    );
+  }
+}
 
 export async function POST(request: NextRequest) {
   try {

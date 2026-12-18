@@ -8,8 +8,8 @@ import { Loader2, Maximize2, RotateCcw } from 'lucide-react';
 
 // Dimensions exactes du plateau d'impression (en mm)
 const BED_LENGTH_MM = 365; // Axe X (gauche -> droite)
-const BED_WIDTH_MM = 295;  // Axe Z (fond -> avant)
-const GRID_STEP_MM = 10;   // Un carreau = 10 mm (1 cm)
+const BED_WIDTH_MM = 295; // Axe Z (fond -> avant)
+const GRID_STEP_MM = 10; // Un carreau = 10 mm (1 cm)
 
 interface ModelDimensions {
   x: number;
@@ -80,7 +80,11 @@ function createBuildPlateTexture(): THREE.CanvasTexture {
   ctx.fillStyle = 'rgba(255, 255, 255, 0.45)';
   ctx.font = 'bold 28px sans-serif';
   ctx.textAlign = 'center';
-  ctx.fillText(`FRONT  —  ${BED_LENGTH_MM} × ${BED_WIDTH_MM} mm`, canvas.width / 2, canvas.height - 24);
+  ctx.fillText(
+    `FRONT  —  ${BED_LENGTH_MM} × ${BED_WIDTH_MM} mm`,
+    canvas.width / 2,
+    canvas.height - 24
+  );
 
   const texture = new THREE.CanvasTexture(canvas);
   texture.anisotropy = 8;
@@ -126,7 +130,10 @@ export default function StlViewer({ fileId }: { fileId: string }) {
     cameraRef.current = camera;
 
     // 3. Renderer
-    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    const renderer = new THREE.WebGLRenderer({
+      antialias: true,
+      powerPreference: 'high-performance',
+    });
     renderer.setSize(width, height);
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     renderer.shadowMap.enabled = true;
@@ -170,7 +177,6 @@ export default function StlViewer({ fileId }: { fileId: string }) {
       metalness: 0.1,
     });
 
-    // Face du dessus (index 2) avec la texture graduée, tranches sombres
     const plateMesh = new THREE.Mesh(plateGeo, [
       darkEdgeMat,
       darkEdgeMat,
@@ -191,14 +197,25 @@ export default function StlViewer({ fileId }: { fileId: string }) {
 
     scene.add(bedGroup);
 
-    // 7. Chargement du fichier STL à l'échelle réelle (1 unité = 1 mm)
-    let isCancelled = false;
-    const loader = new STLLoader();
+    // 7. Chargement annulable du fichier STL à l'échelle réelle (1 unité = 1 mm)
+    const abortController = new AbortController();
+    let loadedGeometry: THREE.BufferGeometry | null = null;
+    let loadedMaterial: THREE.MeshStandardMaterial | null = null;
 
-    loader.load(
-      `/api/file/${fileId}`,
-      (geometry) => {
-        if (isCancelled) return;
+    (async () => {
+      try {
+        const res = await fetch(`/api/file/${fileId}`, {
+          signal: abortController.signal,
+        });
+        if (!res.ok) {
+          throw new Error(`HTTP ${res.status}`);
+        }
+        const buffer = await res.arrayBuffer();
+        if (abortController.signal.aborted) return;
+
+        const loader = new STLLoader();
+        const geometry = loader.parse(buffer);
+        loadedGeometry = geometry;
 
         geometry.computeVertexNormals();
         geometry.computeBoundingBox();
@@ -212,41 +229,37 @@ export default function StlViewer({ fileId }: { fileId: string }) {
         // Centrer horizontalement (X, Z) au milieu du plateau et poser la base à Y = 0
         geometry.translate(-center.x, -box.min.y, -center.z);
 
-        // Sauvegarder les dimensions réelles en mm (Longueur X, Largeur Z, Hauteur Y)
         setDimensions({
           x: Math.round(size.x * 10) / 10,
           z: Math.round(size.z * 10) / 10,
           y: Math.round(size.y * 10) / 10,
         });
 
-        // Alerte visuelle si la pièce dépasse du plateau 365x295mm
         const exceedsBed = size.x > BED_LENGTH_MM || size.z > BED_WIDTH_MM;
 
         const material = new THREE.MeshStandardMaterial({
-          color: exceedsBed ? 0xf87171 : 0xb8bec8, // Gris filament par défaut, rouge clair si dépasse
+          color: exceedsBed ? 0xf87171 : 0xb8bec8,
           roughness: 0.42,
           metalness: 0.12,
         });
+        loadedMaterial = material;
 
         const mesh = new THREE.Mesh(geometry, material);
         mesh.castShadow = true;
         mesh.receiveShadow = true;
         scene.add(mesh);
 
-        // Ajuster la cible caméra sur le centre vertical du modèle
         controls.target.set(0, Math.min(size.y / 2, 120), 0);
         controls.update();
 
         setLoading(false);
-      },
-      undefined,
-      (err) => {
-        if (isCancelled) return;
+      } catch (err) {
+        if (abortController.signal.aborted) return;
         console.error('Erreur chargement STL:', err);
         setError('Impossible de charger ce fichier 3D.');
         setLoading(false);
       }
-    );
+    })();
 
     // 8. Boucle d'animation
     let animationFrameId: number;
@@ -257,9 +270,8 @@ export default function StlViewer({ fileId }: { fileId: string }) {
     };
     animate();
 
-    // 9. Redimensionnement responsive
+    // 9. Redimensionnement responsive via ResizeObserver
     const handleResize = () => {
-      if (!container) return;
       const newW = container.clientWidth;
       const newH = container.clientHeight;
       if (newW > 0 && newH > 0) {
@@ -268,15 +280,25 @@ export default function StlViewer({ fileId }: { fileId: string }) {
         renderer.setSize(newW, newH);
       }
     };
-    window.addEventListener('resize', handleResize);
+    const resizeObserver = new ResizeObserver(handleResize);
+    resizeObserver.observe(container);
 
     return () => {
-      isCancelled = true;
-      window.removeEventListener('resize', handleResize);
+      abortController.abort();
+      resizeObserver.disconnect();
       cancelAnimationFrame(animationFrameId);
       controls.dispose();
+      loadedGeometry?.dispose();
+      loadedMaterial?.dispose();
+      plateGeo.dispose();
+      tabGeo.dispose();
+      darkEdgeMat.dispose();
+      topFaceMat.dispose();
       plateTexture.dispose();
       renderer.dispose();
+      if (renderer.domElement.parentNode === container) {
+        container.removeChild(renderer.domElement);
+      }
     };
   }, [fileId]);
 
@@ -300,8 +322,8 @@ export default function StlViewer({ fileId }: { fileId: string }) {
           >
             <Maximize2 className="w-3.5 h-3.5 text-sky-400" />
             <span>
-              Modèle : <strong>{dimensions.x}</strong> × <strong>{dimensions.z}</strong> ×{' '}
-              <strong>{dimensions.y} mm</strong>
+              Modèle : <strong>{dimensions.x}</strong> ×{' '}
+              <strong>{dimensions.z}</strong> × <strong>{dimensions.y} mm</strong>
             </span>
           </div>
 
