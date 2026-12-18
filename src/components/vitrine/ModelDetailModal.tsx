@@ -6,10 +6,11 @@ import type {
   DriveItem,
   FolderNode,
   ModelDetails,
+  ResolvedItemPath,
 } from '@/lib/drive';
 import type { CheckedItem, FavoriteItem } from '@/lib/userData';
 import type { BreadcrumbItem } from '@/types/vitrine';
-import { findFirstStl, getTodayISO } from '@/types/vitrine';
+import { findFirst3dFile, getTodayISO } from '@/types/vitrine';
 import StlViewer from '@/components/StlViewer';
 import FolderTreeNode from './FolderTreeNode';
 import {
@@ -18,6 +19,8 @@ import {
   X,
   Loader2,
   Star,
+  MapPin,
+  ChevronRight,
 } from 'lucide-react';
 
 interface ModelDetailModalProps {
@@ -25,10 +28,16 @@ interface ModelDetailModalProps {
   modelDetails: ModelDetails | null;
   loadingDetails: boolean;
   breadcrumbs: BreadcrumbItem[];
+  resolvedPath: ResolvedItemPath | null;
   favoritesById: Map<string, FavoriteItem>;
   checkedMap: Record<string, CheckedItem>;
   checkedCountByFolderId: Map<string, number>;
   onClose: () => void;
+  onLocateInTree: (itemId: string) => void;
+  onJumpToBreadcrumb: (
+    targetId: string,
+    targetBreadcrumbs: BreadcrumbItem[]
+  ) => void;
   onSaveFavorite: (
     baseItem: Omit<FavoriteItem, 'addedAt' | 'comment'>,
     comment?: string
@@ -40,6 +49,7 @@ interface ModelDetailModalProps {
     date: string;
     ancestorIds: string[];
     comment?: string;
+    modelId?: string;
   }) => Promise<void>;
   onRemoveCheck: (nodeId: string) => Promise<void>;
   onPreloadImage: (imgId: string, thumb?: boolean) => void;
@@ -50,10 +60,13 @@ export default function ModelDetailModal({
   modelDetails,
   loadingDetails,
   breadcrumbs,
+  resolvedPath,
   favoritesById,
   checkedMap,
   checkedCountByFolderId,
   onClose,
+  onLocateInTree,
+  onJumpToBreadcrumb,
   onSaveFavorite,
   onRemoveFavorite,
   onSaveCheckDate,
@@ -61,7 +74,8 @@ export default function ModelDetailModal({
   onPreloadImage,
 }: ModelDetailModalProps) {
   const [activeTab, setActiveTab] = useState<'3d' | 'images'>('images');
-  const [selectedStlId, setSelectedStlId] = useState<string>('');
+  const [selected3dId, setSelected3dId] = useState<string>('');
+  const [selected3dType, setSelected3dType] = useState<'stl' | 'lys'>('stl');
   const [selectedImgId, setSelectedImgId] = useState<string>(
     selectedModel.coverImageId || ''
   );
@@ -87,18 +101,27 @@ export default function ModelDetailModal({
   useEffect(() => {
     if (!modelDetails) return;
 
-    const firstStl = findFirstStl(modelDetails.folderTree || []);
-    setSelectedStlId(firstStl ? firstStl.id : '');
+    const first3d = findFirst3dFile(modelDetails.folderTree || []);
+    if (first3d) {
+      setSelected3dId(first3d.id);
+      setSelected3dType(
+        first3d.isLys || first3d.name.toLowerCase().endsWith('.lys')
+          ? 'lys'
+          : 'stl'
+      );
+    } else {
+      setSelected3dId('');
+    }
 
     if (modelDetails.images.length > 0) {
       setActiveTab('images');
       setSelectedImgId(modelDetails.images[0].id);
-    } else if (firstStl) {
+    } else if (first3d) {
       setActiveTab('3d');
     }
   }, [modelDetails]);
 
-  // Préchargement silencieux des photos adjacentes (suivante / précédente) pour un zapping instantané
+  // Préchargement silencieux des photos adjacentes (suivante / précédente)
   useEffect(() => {
     if (!modelDetails || modelDetails.images.length <= 1 || !selectedImgId) {
       return;
@@ -186,10 +209,14 @@ export default function ModelDetailModal({
     setActiveTab('images');
   }, []);
 
-  const handlePreviewStl = useCallback((stlId: string) => {
-    setSelectedStlId(stlId);
-    setActiveTab('3d');
-  }, []);
+  const handlePreview3d = useCallback(
+    (fileId: string, fileType: 'stl' | 'lys') => {
+      setSelected3dId(fileId);
+      setSelected3dType(fileType);
+      setActiveTab('3d');
+    },
+    []
+  );
 
   const handleOpenFavoriteEditor = useCallback(
     (targetId: string) => {
@@ -237,11 +264,15 @@ export default function ModelDetailModal({
 
   const handleSaveCheckDate = useCallback(
     (node: FolderNode, parentChainIds: string[]) => {
+      const realPathIds = resolvedPath?.pathIds || [];
       const ancestorIds = Array.from(
         new Set([
           ...breadcrumbs
             .map((b) => b.id)
-            .filter((id) => id !== 'root' && id !== 'favorites'),
+            .filter(
+              (id) => id !== 'root' && id !== 'favorites' && id !== 'history'
+            ),
+          ...realPathIds,
           selectedModel.id,
           ...parentChainIds,
           node.id,
@@ -256,12 +287,14 @@ export default function ModelDetailModal({
         date,
         ancestorIds,
         comment,
+        modelId: selectedModel.id,
       });
     },
     [
       breadcrumbs,
       checkCommentInput,
       onSaveCheckDate,
+      resolvedPath?.pathIds,
       selectedDateInput,
       selectedModel.id,
     ]
@@ -308,6 +341,12 @@ export default function ModelDetailModal({
     coverImageId: modelDetails?.images?.[0]?.id || selectedModel.coverImageId,
   };
 
+  // Chemin réel cliquable (priorité au chemin résolu complet même si ouvert depuis Favoris/Historique)
+  const displayBreadcrumbs: BreadcrumbItem[] =
+    resolvedPath && resolvedPath.browseBreadcrumbs.length > 0
+      ? resolvedPath.browseBreadcrumbs
+      : breadcrumbs;
+
   return (
     <div
       onClick={onClose}
@@ -321,9 +360,30 @@ export default function ModelDetailModal({
           <div className="flex items-start justify-between gap-4 px-6 py-4">
             <div className="min-w-0 flex items-center gap-3">
               <div className="min-w-0">
-                <span className="text-xs font-medium text-sky-400">
-                  {breadcrumbs.map((b) => b.label).join(' / ')}
-                </span>
+                <div className="flex flex-wrap items-center gap-1 text-xs font-medium text-sky-400">
+                  {displayBreadcrumbs.map((crumb, idx) => (
+                    <span
+                      key={`${crumb.id}-${idx}`}
+                      className="inline-flex items-center gap-1"
+                    >
+                      {idx > 0 && (
+                        <ChevronRight className="w-3 h-3 text-zinc-600" />
+                      )}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onJumpToBreadcrumb(
+                            crumb.id,
+                            displayBreadcrumbs.slice(0, idx + 1)
+                          )
+                        }
+                        className="hover:underline hover:text-sky-300 transition"
+                      >
+                        {crumb.label}
+                      </button>
+                    </span>
+                  ))}
+                </div>
                 <h2 className="text-xl sm:text-2xl font-bold truncate">
                   {selectedModel.displayName}
                 </h2>
@@ -361,6 +421,16 @@ export default function ModelDetailModal({
                     isSelectedModelFavorite ? 'fill-amber-400' : ''
                   }`}
                 />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => onLocateInTree(selectedModel.id)}
+                title="Localiser ce modèle dans l'arborescence de la vitrine"
+                className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-sky-500/15 hover:bg-sky-500 hover:text-zinc-950 text-sky-300 border border-sky-500/30 text-xs font-medium transition shrink-0"
+              >
+                <MapPin className="w-4 h-4" />
+                <span className="hidden sm:inline">Localiser</span>
               </button>
             </div>
 
@@ -448,7 +518,7 @@ export default function ModelDetailModal({
                     Photos ({modelDetails.images.length})
                   </button>
                 )}
-                {selectedStlId && (
+                {selected3dId && (
                   <button
                     onClick={() => setActiveTab('3d')}
                     className={`flex items-center gap-2 px-3.5 py-1.5 rounded-xl text-xs sm:text-sm font-medium transition ${
@@ -458,7 +528,7 @@ export default function ModelDetailModal({
                     }`}
                   >
                     <Box className="w-4 h-4" />
-                    Visionneuse 3D
+                    Visionneuse 3D ({selected3dType.toUpperCase()})
                   </button>
                 )}
               </div>
@@ -496,9 +566,12 @@ export default function ModelDetailModal({
                 </div>
               )}
 
-              {activeTab === '3d' && selectedStlId && (
+              {activeTab === '3d' && selected3dId && (
                 <div className="flex-1 min-h-0">
-                  <StlViewer fileId={selectedStlId} />
+                  <StlViewer
+                    fileId={selected3dId}
+                    fileType={selected3dType}
+                  />
                 </div>
               )}
             </div>
@@ -506,7 +579,7 @@ export default function ModelDetailModal({
             {/* COLONNE DROITE SCROLLABLE */}
             <div className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-6 space-y-3">
               <h3 className="text-sm font-semibold text-zinc-300 sticky top-0 bg-zinc-900 py-1 z-10">
-                Dossiers &amp; fichiers ({modelDetails.totalStlCount})
+                Dossiers &amp; fichiers ({modelDetails.totalStlCount} STL)
               </h3>
 
               {modelDetails.folderTree.length === 0 ? (
@@ -524,7 +597,7 @@ export default function ModelDetailModal({
                       selectedModel={selectedModel}
                       openFolders={openFolders}
                       selectedImgId={selectedImgId}
-                      selectedStlId={selectedStlId}
+                      selectedStlId={selected3dId}
                       activeTab={activeTab}
                       favoritesById={favoritesById}
                       checkedMap={checkedMap}
@@ -537,7 +610,7 @@ export default function ModelDetailModal({
                       downloadingFolderId={downloadingFolderId}
                       onToggleFolder={handleToggleFolder}
                       onPreviewFolderImage={handlePreviewFolderImage}
-                      onPreviewStl={handlePreviewStl}
+                      onPreview3d={handlePreview3d}
                       onDownloadFolderFiles={handleDownloadFolderFiles}
                       onOpenFavoriteEditor={handleOpenFavoriteEditor}
                       onFavCommentChange={setFavCommentInput}

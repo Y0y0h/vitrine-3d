@@ -118,8 +118,42 @@ export interface DriveItem {
   mimeType: string;
   size?: string;
   isStl: boolean;
+  isLys?: boolean;
   isImage: boolean;
   isPdf: boolean;
+}
+
+export interface LibraryIndexEntry {
+  id: string;
+  rawName: string;
+  displayName: string;
+  isCategory: boolean;
+  coverImageId?: string;
+  parentId: string;
+  pathIds: string[];
+  pathLabels: string[];
+}
+
+export interface LibraryIndex {
+  updatedAt: string;
+  totalFoldersScanned: number;
+  entries: LibraryIndexEntry[];
+}
+
+export interface ResolvedItemPath {
+  id: string;
+  name: string;
+  isCategory: boolean;
+  /** IDs des catégories/modèles ancêtres depuis la racine (exclut 'root' et l'item lui-même) */
+  pathIds: string[];
+  /** Libellés lisibles correspondants */
+  pathLabels: string[];
+  /** Si l'item est un sous-dossier interne d'un modèle, l'entrée du modèle parent */
+  parentModel?: BrowseEntry;
+  /** Dossier de la vitrine où se trouve le modèle (ou 'root') */
+  browseFolderId: string;
+  /** Breadcrumbs jusqu'au dossier de la vitrine contenant le modèle */
+  browseBreadcrumbs: Array<{ id: string; label: string }>;
 }
 
 export interface BrowseEntry {
@@ -166,6 +200,10 @@ function isImageFile(name: string, mimeType: string): boolean {
 
 function isStlFile(name: string): boolean {
   return name.toLowerCase().endsWith('.stl');
+}
+
+function isLysFile(name: string): boolean {
+  return name.toLowerCase().endsWith('.lys');
 }
 
 function isPdfFile(name: string, mimeType: string): boolean {
@@ -387,6 +425,7 @@ async function buildFolderTree(
         mimeType,
         size: child.size || undefined,
         isStl: false,
+        isLys: false,
         isImage: true,
         isPdf: false,
       };
@@ -399,6 +438,7 @@ async function buildFolderTree(
         mimeType,
         size: child.size || undefined,
         isStl: isStlFile(name),
+        isLys: isLysFile(name),
         isImage: false,
         isPdf: isPdfFile(name, mimeType),
       });
@@ -518,4 +558,162 @@ export async function getCachedFolderChildren(
     return { folderId: 'root', entries: [] };
   }
   return fetchFolderEntries(targetId);
+}
+
+export function getStoredLibraryIndex(): LibraryIndex | null {
+  return readJsonCache<LibraryIndex>('library_index');
+}
+
+export function saveLibraryIndex(index: LibraryIndex): void {
+  writeJsonCache('library_index', index);
+}
+
+const inFlightPaths = new Map<string, Promise<ResolvedItemPath | null>>();
+
+// Résout le chemin complet d'un dossier, modèle ou sous-dossier jusqu'à la racine Drive
+export async function resolveDriveItemPath(
+  itemId: string
+): Promise<ResolvedItemPath | null> {
+  if (!isDriveConfigured() || !itemId || itemId === 'root' || itemId === 'favorites') {
+    return null;
+  }
+
+  // 1. Vérifier d'abord dans l'index global en RAM/SSD (instantané, 0 appel Drive)
+  const index = getStoredLibraryIndex();
+  if (index) {
+    const found = index.entries.find((e) => e.id === itemId);
+    if (found) {
+      const browseBreadcrumbs: Array<{ id: string; label: string }> = [
+        { id: 'root', label: 'Accueil' },
+      ];
+      for (let i = 0; i < found.pathIds.length; i++) {
+        browseBreadcrumbs.push({
+          id: found.pathIds[i],
+          label: found.pathLabels[i],
+        });
+      }
+      return {
+        id: found.id,
+        name: found.displayName,
+        isCategory: found.isCategory,
+        pathIds: found.pathIds,
+        pathLabels: found.pathLabels,
+        browseFolderId: found.parentId || 'root',
+        browseBreadcrumbs,
+      };
+    }
+  }
+
+  // 2. Vérifier le cache individuel de chemin
+  const cacheKey = `path_${itemId}`;
+  const cached = readJsonCache<ResolvedItemPath>(cacheKey);
+  if (cached) {
+    return cached;
+  }
+
+  const existing = inFlightPaths.get(itemId);
+  if (existing) {
+    return existing;
+  }
+
+  const promise = (async (): Promise<ResolvedItemPath | null> => {
+    try {
+      const rootFolderId = getDriveConfig().folderId;
+      const drive = getDriveClient();
+
+      const chain: Array<{
+        id: string;
+        rawName: string;
+        displayName: string;
+        isCategory: boolean;
+      }> = [];
+
+      let currentId: string | undefined = itemId;
+      const visited = new Set<string>();
+
+      for (let depth = 0; depth < 12 && currentId; depth++) {
+        if (currentId === rootFolderId || visited.has(currentId)) break;
+        visited.add(currentId);
+
+        const idToFetch: string = currentId;
+        const meta: { data: drive_v3.Schema$File } = await withDriveRetry(() =>
+          drive.files.get({
+            fileId: idToFetch,
+            fields: 'id, name, parents',
+            supportsAllDrives: true,
+          })
+        );
+
+        const rawName = meta.data.name || idToFetch;
+        const parsed = parseFolderName(rawName);
+        chain.push({
+          id: idToFetch,
+          rawName,
+          displayName: parsed.displayName,
+          isCategory: parsed.isCategory,
+        });
+
+        currentId = meta.data.parents?.[0];
+      }
+
+      if (chain.length === 0) return null;
+
+      // Inverser : du plus haut niveau (sous la racine) jusqu'à l'élément cible
+      chain.reverse();
+      const target = chain[chain.length - 1];
+      const ancestors = chain.slice(0, -1);
+
+      // Identifier le premier élément non-catégorie dans la chaîne : c'est le Modèle 3D principal
+      const firstModelIdx = chain.findIndex((c) => !c.isCategory);
+      let parentModel: BrowseEntry | undefined;
+      let browseAncestors = ancestors;
+
+      if (firstModelIdx >= 0 && firstModelIdx < chain.length - 1) {
+        const modelNode = chain[firstModelIdx];
+        const indexedModel = index?.entries.find((e) => e.id === modelNode.id);
+        parentModel = {
+          id: modelNode.id,
+          rawName: modelNode.rawName,
+          displayName: modelNode.displayName,
+          isCategory: false,
+          coverImageId: indexedModel?.coverImageId,
+        };
+        browseAncestors = chain.slice(0, firstModelIdx);
+      }
+
+      const browseBreadcrumbs: Array<{ id: string; label: string }> = [
+        { id: 'root', label: 'Accueil' },
+        ...browseAncestors.map((a) => ({ id: a.id, label: a.displayName })),
+      ];
+
+      const browseFolderId =
+        browseAncestors.length > 0
+          ? browseAncestors[browseAncestors.length - 1].id
+          : 'root';
+
+      const result: ResolvedItemPath = {
+        id: target.id,
+        name: target.displayName,
+        isCategory: target.isCategory,
+        pathIds: ancestors.map((a) => a.id),
+        pathLabels: ancestors.map((a) => a.displayName),
+        parentModel,
+        browseFolderId,
+        browseBreadcrumbs,
+      };
+
+      writeJsonCache(cacheKey, result);
+      return result;
+    } catch (err) {
+      console.error('Erreur résolution chemin Drive:', err);
+      return null;
+    }
+  })();
+
+  inFlightPaths.set(itemId, promise);
+  try {
+    return await promise;
+  } finally {
+    inFlightPaths.delete(itemId);
+  }
 }

@@ -2,7 +2,8 @@
 
 import { memo } from 'react';
 import type { BrowseEntry } from '@/lib/drive';
-import type { BreadcrumbItem, UpdateStatus } from '@/types/vitrine';
+import type { WarmCacheStatus } from '@/lib/cacheManager';
+import type { BreadcrumbItem, SearchScope, UpdateStatus } from '@/types/vitrine';
 import {
   Search,
   Layers,
@@ -16,6 +17,9 @@ import {
   ArrowDownCircle,
   Check,
   X,
+  Globe,
+  History,
+  Database,
 } from 'lucide-react';
 
 interface HeaderBarProps {
@@ -28,11 +32,17 @@ interface HeaderBarProps {
   onDownloadUpdate: () => void;
   onInstallUpdate: () => void;
   search: string;
+  searchScope: SearchScope;
+  indexedCount: number;
+  warmStatus: WarmCacheStatus | null;
   onSearchChange: (value: string) => void;
+  onSearchScopeChange: (scope: SearchScope) => void;
+  onOpenCacheSettings: () => void;
   refreshing: boolean;
   onRefreshDrive: () => void;
   onOpenSettings: () => void;
   favoritesCount: number;
+  checkedCountTotal: number;
   topCategories: BrowseEntry[];
   activeRootId: string;
   breadcrumbs: BreadcrumbItem[];
@@ -56,11 +66,17 @@ const HeaderBar = memo(function HeaderBar({
   onDownloadUpdate,
   onInstallUpdate,
   search,
+  searchScope,
+  indexedCount,
+  warmStatus,
   onSearchChange,
+  onSearchScopeChange,
+  onOpenCacheSettings,
   refreshing,
   onRefreshDrive,
   onOpenSettings,
   favoritesCount,
+  checkedCountTotal,
   topCategories,
   activeRootId,
   breadcrumbs,
@@ -88,27 +104,81 @@ const HeaderBar = memo(function HeaderBar({
             )}
           </div>
 
-          <div className="flex items-center gap-2 w-full sm:w-auto">
-            <div className="relative flex-1 sm:w-72">
-              <Search className="w-4 h-4 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2" />
-              <input
-                type="text"
-                value={search}
-                onChange={(e) => onSearchChange(e.target.value)}
-                placeholder="Filtrer ce dossier..."
-                className="w-full pl-9 pr-8 py-2 bg-zinc-900 border border-zinc-800 rounded-xl text-sm focus:outline-none focus:border-sky-500"
-              />
-              {search && (
+          <div className="flex items-center gap-2 w-full sm:w-auto flex-wrap sm:flex-nowrap">
+            {/* Barre de recherche avec bascule Dossier / Globale */}
+            <div className="flex items-center flex-1 sm:w-96 bg-zinc-900 border border-zinc-800 focus-within:border-sky-500 rounded-xl overflow-hidden">
+              <div className="relative flex-1 min-w-0">
+                <Search className="w-4 h-4 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={search}
+                  onChange={(e) => onSearchChange(e.target.value)}
+                  placeholder={
+                    searchScope === 'global'
+                      ? indexedCount > 0
+                        ? `Recherche globale (${indexedCount} éléments)...`
+                        : 'Recherche globale (indexer pour tout couvrir)...'
+                      : 'Filtrer ce dossier...'
+                  }
+                  className="w-full pl-9 pr-7 py-2 bg-transparent text-sm focus:outline-none"
+                />
+                {search && (
+                  <button
+                    type="button"
+                    onClick={() => onSearchChange('')}
+                    title="Effacer le filtre"
+                    className="absolute right-2 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-200"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+
+              <div className="flex items-center border-l border-zinc-800 p-1 gap-0.5 shrink-0">
                 <button
                   type="button"
-                  onClick={() => onSearchChange('')}
-                  title="Effacer le filtre"
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-200"
+                  onClick={() => onSearchScopeChange('folder')}
+                  title="Filtrer uniquement le dossier ouvert"
+                  className={`px-2 py-1 rounded-lg text-[11px] font-medium transition ${
+                    searchScope === 'folder'
+                      ? 'bg-zinc-800 text-zinc-100'
+                      : 'text-zinc-500 hover:text-zinc-300'
+                  }`}
                 >
-                  <X className="w-3.5 h-3.5" />
+                  Dossier
                 </button>
-              )}
+                <button
+                  type="button"
+                  onClick={() => onSearchScopeChange('global')}
+                  title="Rechercher dans toute la bibliothèque"
+                  className={`flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium transition ${
+                    searchScope === 'global'
+                      ? 'bg-sky-500 text-zinc-950 font-semibold'
+                      : 'text-zinc-500 hover:text-zinc-300'
+                  }`}
+                >
+                  <Globe className="w-3 h-3" />
+                  Global
+                </button>
+              </div>
             </div>
+
+            {/* Indicateur discret quand une indexation/pré-cache tourne en fond */}
+            {warmStatus?.running && (
+              <button
+                type="button"
+                onClick={onOpenCacheSettings}
+                title="Voir la progression de l'indexation / pré-cache SSD"
+                className="flex items-center gap-1.5 px-2.5 py-2 bg-sky-500/15 border border-sky-500/40 text-sky-300 rounded-xl text-xs font-medium shrink-0"
+              >
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                <span className="hidden xl:inline">
+                  {warmStatus.phase === 'thumbs'
+                    ? `Miniatures ${warmStatus.cachedThumbs}/${warmStatus.totalThumbs}`
+                    : `Index ${warmStatus.indexedEntries}…`}
+                </span>
+              </button>
+            )}
 
             {/* Bouton Mise à jour GitHub (Electron) */}
             {isElectron && (
@@ -174,6 +244,14 @@ const HeaderBar = memo(function HeaderBar({
             </button>
 
             <button
+              onClick={onOpenCacheSettings}
+              title="Cache local SSD & Indexation globale"
+              className="p-2 bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 rounded-xl text-zinc-300 transition shrink-0"
+            >
+              <Database className="w-4 h-4 text-sky-400" />
+            </button>
+
+            <button
               onClick={onOpenSettings}
               title="Paramètres Google Drive & Export/Import multi-PC"
               className="p-2 bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 rounded-xl text-zinc-300 transition shrink-0"
@@ -183,7 +261,7 @@ const HeaderBar = memo(function HeaderBar({
           </div>
         </div>
 
-        {/* Menu rapide : Accueil + Favoris + Rubriques niveau 1 */}
+        {/* Menu rapide : Accueil + Favoris + Imprimés + Rubriques niveau 1 */}
         <div className="flex items-center gap-2 overflow-x-auto pb-1">
           <button
             onClick={() => onNavigateToFolder('root', 'Accueil')}
@@ -207,6 +285,18 @@ const HeaderBar = memo(function HeaderBar({
           >
             <Star className="w-3.5 h-3.5 fill-current" />
             Favoris ({favoritesCount})
+          </button>
+
+          <button
+            onClick={() => onNavigateToFolder('history', 'Historique')}
+            className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-medium transition shrink-0 ${
+              activeRootId === 'history'
+                ? 'bg-emerald-500 text-zinc-950 font-semibold'
+                : 'bg-zinc-900 text-emerald-300 border border-emerald-500/30 hover:border-emerald-400/60'
+            }`}
+          >
+            <History className="w-3.5 h-3.5" />
+            Imprimés ({checkedCountTotal})
           </button>
 
           {topCategories.map((cat) => {

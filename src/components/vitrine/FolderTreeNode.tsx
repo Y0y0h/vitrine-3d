@@ -38,7 +38,7 @@ interface FolderTreeNodeProps {
   downloadingFolderId: string | null;
   onToggleFolder: (folderId: string, folderImages?: DriveItem[]) => void;
   onPreviewFolderImage: (imgId: string) => void;
-  onPreviewStl: (stlId: string) => void;
+  onPreview3d: (fileId: string, fileType: 'stl' | 'lys') => void;
   onDownloadFolderFiles: (node: FolderNode) => void;
   onOpenFavoriteEditor: (targetId: string) => void;
   onFavCommentChange: (value: string) => void;
@@ -73,7 +73,7 @@ const FolderTreeNode = memo(function FolderTreeNode({
   downloadingFolderId,
   onToggleFolder,
   onPreviewFolderImage,
-  onPreviewStl,
+  onPreview3d,
   onDownloadFolderFiles,
   onOpenFavoriteEditor,
   onFavCommentChange,
@@ -450,7 +450,7 @@ const FolderTreeNode = memo(function FolderTreeNode({
                   downloadingFolderId={downloadingFolderId}
                   onToggleFolder={onToggleFolder}
                   onPreviewFolderImage={onPreviewFolderImage}
-                  onPreviewStl={onPreviewStl}
+                  onPreview3d={onPreview3d}
                   onDownloadFolderFiles={onDownloadFolderFiles}
                   onOpenFavoriteEditor={onOpenFavoriteEditor}
                   onFavCommentChange={onFavCommentChange}
@@ -473,6 +473,9 @@ const FolderTreeNode = memo(function FolderTreeNode({
               {node.files.map((file) => {
                 const isPdfFile =
                   file.isPdf || file.name.toLowerCase().endsWith('.pdf');
+                const isLysFile =
+                  Boolean(file.isLys) ||
+                  file.name.toLowerCase().endsWith('.lys');
 
                 return (
                   <div
@@ -495,12 +498,22 @@ const FolderTreeNode = memo(function FolderTreeNode({
                     <div className="flex items-center gap-1.5 shrink-0">
                       {file.isStl && (
                         <button
-                          onClick={() => onPreviewStl(file.id)}
-                          title="Afficher en 3D"
+                          onClick={() => onPreview3d(file.id, 'stl')}
+                          title="Afficher le STL en 3D"
                           className="flex items-center gap-1 px-2.5 py-1.5 bg-zinc-800 hover:bg-sky-500 hover:text-zinc-950 text-zinc-200 rounded-lg text-xs font-medium transition"
                         >
                           <Eye className="w-3.5 h-3.5" />
                           3D
+                        </button>
+                      )}
+                      {isLysFile && (
+                        <button
+                          onClick={() => onPreview3d(file.id, 'lys')}
+                          title="Aperçu Lychee (.lys) en 3D"
+                          className="flex items-center gap-1 px-2.5 py-1.5 bg-zinc-800 hover:bg-indigo-500 hover:text-zinc-950 text-indigo-300 rounded-lg text-xs font-medium transition"
+                        >
+                          <Eye className="w-3.5 h-3.5" />
+                          LYS
                         </button>
                       )}
                       {isPdfFile && (

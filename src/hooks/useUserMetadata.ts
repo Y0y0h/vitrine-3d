@@ -1,15 +1,20 @@
 'use client';
 
 import { useCallback, useMemo, useRef, useState } from 'react';
+import type { LibraryIndexEntry, ResolvedItemPath } from '@/lib/drive';
 import type { FavoriteItem, UserMetadata } from '@/lib/userData';
 import { getTodayISO } from '@/types/vitrine';
 
-export function useUserMetadata(initialUserData: UserMetadata) {
+export function useUserMetadata(
+  initialUserData: UserMetadata,
+  indexById?: Map<string, LibraryIndexEntry>,
+  resolveItemPath?: (itemId: string) => Promise<ResolvedItemPath | null>
+) {
   const [userData, setUserData] = useState<UserMetadata>(initialUserData);
   const userDataRef = useRef<UserMetadata>(initialUserData);
   userDataRef.current = userData;
 
-  // Index O(1) des favoris par ID (évite .find() sur chaque carte à chaque rendu)
+  // Index O(1) des favoris par ID
   const favoritesById = useMemo(() => {
     const map = new Map<string, FavoriteItem>();
     for (const fav of userData.favorites) {
@@ -18,7 +23,8 @@ export function useUserMetadata(initialUserData: UserMetadata) {
     return map;
   }, [userData.favorites]);
 
-  // Index O(1) du nombre d'éléments cochés par dossier (incluant la vue 'favorites')
+  // Index O(1) du nombre d'éléments cochés par dossier (enrichi automatiquement via l'index global
+  // pour que les checks faits depuis Favoris/Historique allument la pastille verte partout !)
   const checkedCountByFolderId = useMemo(() => {
     const counts = new Map<string, number>();
     const allChecked = Object.values(userData.checked);
@@ -31,6 +37,20 @@ export function useUserMetadata(initialUserData: UserMetadata) {
           seen.add(anc);
         }
       }
+
+      // Propagation automatique via l'index global (couvre aussi les anciens checks faits depuis Favoris)
+      if (indexById && indexById.size > 0) {
+        const snapshot = Array.from(seen);
+        for (const id of snapshot) {
+          const indexed = indexById.get(id);
+          if (indexed) {
+            for (const pid of indexed.pathIds) {
+              seen.add(pid);
+            }
+          }
+        }
+      }
+
       for (const id of seen) {
         counts.set(id, (counts.get(id) ?? 0) + 1);
       }
@@ -52,7 +72,12 @@ export function useUserMetadata(initialUserData: UserMetadata) {
     }
 
     return counts;
-  }, [userData.checked, userData.favorites]);
+  }, [indexById, userData.checked, userData.favorites]);
+
+  const checkedCountTotal = useMemo(
+    () => Object.keys(userData.checked).length,
+    [userData.checked]
+  );
 
   const getCheckedCountForFolder = useCallback(
     (folderId: string): number => checkedCountByFolderId.get(folderId) ?? 0,
@@ -138,10 +163,39 @@ export function useUserMetadata(initialUserData: UserMetadata) {
       date: string;
       ancestorIds: string[];
       comment?: string;
+      modelId?: string;
     }) => {
       const previousData = userDataRef.current;
       const chosenDate = params.date || getTodayISO();
       const cleanedComment = params.comment?.trim() || undefined;
+
+      // Enrichir avec les vrais ancêtres depuis l'index ou Drive (indispensable quand on coche depuis Favoris/Historique)
+      const enrichedAncestors = new Set<string>(
+        params.ancestorIds.filter(
+          (id) => id && id !== 'root' && id !== 'favorites' && id !== 'history'
+        )
+      );
+      enrichedAncestors.add(params.id);
+
+      const lookupId = params.modelId || params.id;
+      const indexed = indexById?.get(lookupId);
+      if (indexed) {
+        for (const pid of indexed.pathIds) {
+          enrichedAncestors.add(pid);
+        }
+      } else if (resolveItemPath) {
+        const resolved = await resolveItemPath(lookupId);
+        if (resolved) {
+          for (const pid of resolved.pathIds) {
+            enrichedAncestors.add(pid);
+          }
+          if (resolved.parentModel) {
+            enrichedAncestors.add(resolved.parentModel.id);
+          }
+        }
+      }
+
+      const finalAncestorIds = Array.from(enrichedAncestors);
 
       setUserData({
         ...previousData,
@@ -151,7 +205,7 @@ export function useUserMetadata(initialUserData: UserMetadata) {
             id: params.id,
             name: params.name,
             date: chosenDate,
-            ancestorIds: params.ancestorIds,
+            ancestorIds: finalAncestorIds,
             comment: cleanedComment,
           },
         },
@@ -166,7 +220,7 @@ export function useUserMetadata(initialUserData: UserMetadata) {
             id: params.id,
             name: params.name,
             date: chosenDate,
-            ancestorIds: params.ancestorIds,
+            ancestorIds: finalAncestorIds,
             comment: cleanedComment,
           }),
         });
@@ -180,7 +234,7 @@ export function useUserMetadata(initialUserData: UserMetadata) {
         setUserData(previousData);
       }
     },
-    []
+    [indexById, resolveItemPath]
   );
 
   const removeCheck = useCallback(async (nodeId: string) => {
@@ -225,6 +279,7 @@ export function useUserMetadata(initialUserData: UserMetadata) {
     userData,
     favoritesById,
     checkedCountByFolderId,
+    checkedCountTotal,
     getCheckedCountForFolder,
     saveFavorite,
     removeFavorite,
