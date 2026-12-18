@@ -1,6 +1,6 @@
 {
   "name": "vitrine-stl",
-  "version": "1.0.4",
+  "version": "2.0.0",
   "private": true,
   "main": "electron/main.js",
   "scripts": {
